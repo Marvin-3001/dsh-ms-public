@@ -1,0 +1,217 @@
+/**
+ * Registration and rendering tests for the dsh-ms plugin.
+ *
+ * These run without the harness and without spawning anything: the plugin's
+ * `apply` is driven with a stub context, and every tool's `render` is exercised
+ * against real outputs captured from the Python worker, so a change in the
+ * worker's payload shape that the renderer does not expect fails here rather
+ * than in a live session.
+ *
+ * Run with: node --test dsh-ms/tests/plugin.test.mjs
+ */
+
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { apply, inject, name } from '../lib/index.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
+
+/** The five tools this plugin must contribute, in registration order. */
+const EXPECTED_TOOLS = ['ms_probe', 'ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans']
+
+/**
+ * Load one captured Python payload.
+ * @param {string} fixture - fixture file name without extension.
+ * @returns {Record<string, unknown>} the parsed payload.
+ */
+function fixture(fixtureName) {
+  return JSON.parse(readFileSync(join(here, 'fixtures', `${fixtureName}.json`), 'utf8'))
+}
+
+/**
+ * Run the plugin's `apply` against a recording stub context.
+ * @returns {{tools: object[], spawns: object[], diagnostics: string[]}} what apply did.
+ */
+function registerPlugin() {
+  const tools = []
+  const spawns = []
+  const diagnostics = []
+  const ctx = {
+    logger: () => ({ info: (message) => diagnostics.push(message) }),
+    tools: { register: (definition) => tools.push(definition) },
+    subprocess: { spawn: (spec) => { spawns.push(spec); throw new Error('not spawned in this test') } },
+    effect: (factory) => { factory() },
+  }
+  apply(ctx, {})
+  return { tools, spawns, diagnostics }
+}
+
+test('plugin identity and injected services', () => {
+  assert.equal(name, 'dsh-ms')
+  assert.deepEqual(inject, ['tools', 'subprocess'])
+})
+
+test('apply registers exactly the five spectrum tools', () => {
+  const { tools, diagnostics } = registerPlugin()
+  assert.deepEqual(tools.map((tool) => tool.name), EXPECTED_TOOLS)
+  assert.match(diagnostics.join('\n'), /registered 5 tools/)
+})
+
+test('every definition is complete and declares a JSON output schema', () => {
+  const { tools } = registerPlugin()
+  for (const tool of tools) {
+    assert.equal(typeof tool.description, 'string', `${tool.name} needs a description`)
+    assert.ok(tool.description.length > 80, `${tool.name}'s description is too thin`)
+    assert.equal(typeof tool.execute, 'function', `${tool.name} needs execute`)
+    assert.equal(typeof tool.output.render, 'function', `${tool.name} needs render`)
+    // The author-facing `{ type: 'json' }` root compiles to an annotation-only,
+    // unconstrained schema: these tools return rich payloads whose shape varies
+    // with the request (probe vs. spectrum), so the schema deliberately does not
+    // pin fields. `render` is what keeps the model-facing text bounded.
+    assert.deepEqual(tool.output.schema, {}, `${tool.name} output schema should be unconstrained`)
+    // `defineTool` compiles the author spec into a JSON Schema object.
+    assert.equal(tool.parameters.type, 'object', `${tool.name} parameters must be a compiled object schema`)
+    assert.ok(Object.keys(tool.parameters.properties).length > 0, `${tool.name} needs parameters`)
+    assert.ok('source' in tool.parameters.properties, `${tool.name} must take a source path`)
+    assert.ok(
+      tool.parameters.required.includes('source'),
+      `${tool.name} must require a source path`,
+    )
+  }
+})
+
+test('only ms_spectrum requires a retention time, and it is required', () => {
+  const { tools } = registerPlugin()
+  const withRetentionTime = tools.filter((tool) => 'retentionTimeMin' in tool.parameters.properties)
+  assert.deepEqual(withRetentionTime.map((tool) => tool.name), ['ms_spectrum'])
+  assert.ok(withRetentionTime[0].parameters.required.includes('retentionTimeMin'))
+  assert.deepEqual(withRetentionTime[0].parameters.required, ['source', 'retentionTimeMin'])
+})
+
+test('constrained parameters carry enums so the model cannot invent values', () => {
+  const { tools } = registerPlugin()
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  const properties = (toolName) => byName.get(toolName).parameters.properties
+  assert.deepEqual(properties('ms_spectrum').mode.enum, ['nearest', 'apex', 'window'])
+  assert.deepEqual(properties('ms_convert').peakPicking.enum, ['vendor', 'true'])
+  assert.deepEqual(
+    properties('ms_convert').thresholdOrientation.enum,
+    ['most-intense', 'least-intense'],
+  )
+  assert.deepEqual(properties('ms_tic').sourceKind.enum, ['chromatogram', 'spectra'])
+})
+
+test('every tool that can convert exposes the same conversion knobs', () => {
+  const { tools } = registerPlugin()
+  for (const tool of tools) {
+    const shared = ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans']
+    if (!shared.includes(tool.name)) continue
+    for (const knob of ['peakPicking', 'thresholdMode', 'thresholdValue', 'thresholdOrientation', 'msconvertPath', 'timeoutS']) {
+      assert.ok(knob in tool.parameters.properties, `${tool.name} is missing ${knob}`)
+    }
+  }
+})
+
+test('render turns the real probe payload into readable text', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const blocks = tool.output.render({ source: 'x.d' }, fixture('probe'))
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].type, 'text')
+  assert.match(blocks[0].text, /sample\.d: 87 scans/)
+  assert.match(blocks[0].text, /"acqStatus": "complete"/)
+})
+
+test('render reports the conversion verification outcome', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_convert')
+  const blocks = tool.output.render({ source: 'x.d' }, fixture('convert'))
+  assert.match(blocks[0].text, /scans expected 87, found 87/)
+  assert.match(blocks[0].text, /Converted to /)
+})
+
+test('render distinguishes a reused mzML from a fresh conversion', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_convert')
+  const blocks = tool.output.render({ source: 'x.d' }, fixture('convert_reused'))
+  assert.match(blocks[0].text, /\(reused\)/)
+  assert.doesNotMatch(blocks[0].text, /scans expected/)
+})
+
+test('render summarizes TIC without dumping the curve', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_tic')
+  const value = fixture('tic')
+  const blocks = tool.output.render({ source: 'x.d' }, value)
+  assert.match(blocks[0].text, /TIC \(chromatogram\): 87 points/)
+  assert.match(blocks[0].text, /ticComparison/)
+  // 完整的 87 点曲线不应出现在渲染结果里。
+  assert.ok(blocks[0].text.length < 7000, 'rendered TIC text must stay bounded')
+  assert.equal(value.pointCount, 87)
+})
+
+test('render summarizes a spectrum and points at the CSV', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_spectrum')
+  const value = fixture('spectrum')
+  const blocks = tool.output.render({ source: 'x.d' }, value)
+  assert.match(blocks[0].text, /Spectrum at 0\.11335 min \(apex\): 6000 peaks/)
+  assert.match(blocks[0].text, /csvPath/)
+  assert.ok(blocks[0].text.length < 7000, 'rendered spectrum text must stay bounded')
+  // 6000 个峰不应被内联。
+  assert.equal(value.allPeaks, undefined)
+  assert.ok(Number(value.omittedPeaks) > 5000)
+})
+
+test('render reports which m/z range the data actually occupies', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_spectrum')
+  const value = fixture('spectrum')
+  const blocks = tool.output.render({ source: 'x.d' }, value)
+  assert.match(blocks[0].text, /"rawMzMin": 1500\.105/)
+  assert.match(blocks[0].text, /"rawMzMax": 2099\.011/)
+})
+
+test('render summarizes the scan table and stays bounded', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_scans')
+  const value = fixture('scans')
+  const blocks = tool.output.render({ source: 'x.d' }, value)
+  assert.match(blocks[0].text, /apex .* min/)
+  assert.match(blocks[0].text, /recordsOmitted/)
+  assert.ok(blocks[0].text.length < 7000, 'rendered scans text must stay bounded')
+})
+
+test('every renderer stays within the context budget on real payloads', () => {
+  const { tools } = registerPlugin()
+  const payloads = {
+    ms_probe: 'probe',
+    ms_convert: 'convert',
+    ms_tic: 'tic',
+    ms_spectrum: 'spectrum',
+    ms_scans: 'scans',
+  }
+  for (const tool of tools) {
+    const blocks = tool.output.render({ source: 'x.d' }, fixture(payloads[tool.name]))
+    const text = blocks[0].text
+    assert.ok(text.length > 0, `${tool.name} rendered nothing`)
+    assert.ok(text.length <= 7100, `${tool.name} rendered ${text.length} chars, over budget`)
+  }
+})
+
+test('a nonexistent configured interpreter fails at composition, not at first call', () => {
+  const ctx = {
+    logger: () => ({ info: () => {} }),
+    tools: { register: () => {} },
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    effect: () => {},
+  }
+  assert.throws(
+    () => apply(ctx, { pythonPath: 'Z:/definitely/not/here/python.exe' }),
+    /does not exist/,
+  )
+})

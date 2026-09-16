@@ -1,0 +1,86 @@
+{
+  "mzmlPath": "C:\\data\\output\\sample.mzML",
+  "sampledScans": 9,
+  "stride": 10,
+  "scanCount": 87,
+  "peakCountMedian": 6000.0,
+  "peakCountMax": 6000,
+  "apexRetentionTimeMin": 0.213967,
+  "apexIntensity": 6891204.538253784,
+  "warnings": [
+    "抽样范围内有 1 张空谱（0 个数据点）。"
+  ],
+  "records": [
+    {
+      "scanIndex": 0,
+      "retentionTimeMin": 0.046267,
+      "msLevel": 1,
+      "peakCount": 0,
+      "tic": 0.0
+    },
+    {
+      "scanIndex": 10,
+      "retentionTimeMin": 0.213967,
+      "msLevel": 1,
+      "peakCount": 6000,
+      "tic": 6891204.538253784
+    },
+    {
+      "scanIndex": 20,
+      "retentionTimeMin": 0.381667,
+      "msLevel": 1,
+      "peakCount": 6000,
+      "tic": 3285970.2356262207
+    },
+    {
+      "scanIndex": 30,
+      "retentionTimeMin": 0.549367,
+      "msLevel": 1,
+      "peakCount": 6000,
+      "tic": 2941628.621368408
+    },
+    {
+      "scanIndex": 40,
+      "retentionTimeMin": 0.717083,
+      "msLevel": 1,
+      "peakCount": 6000,
+      "tic": 2832242.397796631
+    },
+    {
+      "scanIndex": 50,
+      "retentionTimeMin": 0.884783,
+      "msLevel": 1,
+      "peakCount": 6000,
+      "tic": 2825446.978820801
+    },
+    {
+      "scanIndex": 60,
+      "retentionTimeMin": 1.052483,
+      "msLevel": 1,
+      "peakCount": 6000,
+      "tic": 2836333.3029785156
+    },
+    {
+      "scanIndex": 70,
+      "retentionTimeMin": 1.220183,
+      "msLevel": 1,
+      "peakCount": 6000,
+      "tic": 2775910.499633789
+    },
+    {
+      "scanIndex": 80,
+      "retentionTimeMin": 1.387883,
+      "msLevel": 1,
+      "peakCount": 6000,
+      "tic": 2781541.731842041
+    }
+  ],
+  "recordsOmitted": 0,
+  "csvPath": "C:\\data\\output\\sample\\scans.csv",
+  "conversion": {
+    "status": "reused",
+    "mzmlPath": "C:\\data\\output\\sample.mzML",
+    "elapsedS": 0.0,
+    "verification": null
+  }
+}

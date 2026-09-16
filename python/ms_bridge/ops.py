@@ -1,0 +1,158 @@
+"""把 :class:`ms_reader.service.MsService` 暴露成一组命名的操作。
+
+这里只做参数搬运与校验：JS 侧的工具定义负责面向模型的参数校验，
+而只有 Python 知道的约束（比如 source_kind 的取值）在这里挡住。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from ms_reader.errors import MsError
+from ms_reader.service import MsService
+
+# 常驻 worker 复用同一个服务实例，因而复用 mzML 句柄缓存。
+_SERVICE = MsService()
+
+
+def _require(args: dict[str, Any], key: str, kind: type) -> Any:
+    """取出必填参数并检查类型。"""
+
+    if key not in args or args[key] is None:
+        raise MsError("MISSING_ARGUMENT", f"缺少必填参数 {key}。")
+    value = args[key]
+    if not isinstance(value, kind):
+        raise MsError(
+            "BAD_ARGUMENT_TYPE",
+            f"参数 {key} 应为 {kind.__name__}，收到 {type(value).__name__}。",
+        )
+    return value
+
+
+def _optional(args: dict[str, Any], key: str, kind: type) -> Any:
+    """取出可选参数并检查类型（None 直接放过）。"""
+
+    value = args.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, kind):
+        raise MsError(
+            "BAD_ARGUMENT_TYPE",
+            f"参数 {key} 应为 {kind.__name__}，收到 {type(value).__name__}。",
+        )
+    return value
+
+
+def _convert_options(args: dict[str, Any]) -> dict[str, Any]:
+    """抽出转换相关选项。"""
+
+    return {
+        "peak_picking": _optional(args, "peakPicking", str) or "vendor",
+        "threshold_mode": _optional(args, "thresholdMode", str),
+        "threshold_value": _optional(args, "thresholdValue", (int, float)),
+        "threshold_orientation": _optional(args, "thresholdOrientation", str)
+        or "most-intense",
+        "msconvert_path": _optional(args, "msconvertPath", str),
+        "timeout_s": float(_optional(args, "timeoutS", (int, float)) or 1800.0),
+    }
+
+
+def op_ping(args: dict[str, Any]) -> dict[str, Any]:
+    """探活：确认 worker 起得来、pymzML 装得上。"""
+
+    from ms_reader.pymzml_support import import_pymzml
+
+    pymzml = import_pymzml()
+    return {"ok": True, "pymzmlVersion": str(pymzml.__version__)}
+
+
+def op_probe(args: dict[str, Any]) -> dict[str, Any]:
+    """读元数据（``.d`` 不需要转换）。"""
+
+    return _SERVICE.probe(
+        _require(args, "source", str),
+        output_dir=_optional(args, "outputDir", str),
+        deep=bool(args.get("deep", True)),
+    )
+
+
+def op_convert(args: dict[str, Any]) -> dict[str, Any]:
+    """``.d`` 转 mzML。"""
+
+    return _SERVICE.convert(
+        _require(args, "source", str),
+        output_dir=_optional(args, "outputDir", str),
+        overwrite=bool(args.get("overwrite", False)),
+        **_convert_options(args),
+    )
+
+
+def op_tic(args: dict[str, Any]) -> dict[str, Any]:
+    """提取 TIC。"""
+
+    return _SERVICE.tic(
+        _require(args, "source", str),
+        output_dir=_optional(args, "outputDir", str),
+        source_kind=_optional(args, "sourceKind", str) or "chromatogram",
+        mz_min=_optional(args, "mzMin", (int, float)),
+        mz_max=_optional(args, "mzMax", (int, float)),
+        compare=bool(args.get("compare", True)),
+        write_csv=bool(args.get("writeCsv", True)),
+        top_n=int(_optional(args, "topN", int) or 10),
+        **_convert_options(args),
+    )
+
+
+def op_spectrum(args: dict[str, Any]) -> dict[str, Any]:
+    """读取指定保留时间的质谱。"""
+
+    return _SERVICE.spectrum(
+        _require(args, "source", str),
+        retention_time=float(_require(args, "retentionTimeMin", (int, float))),
+        output_dir=_optional(args, "outputDir", str),
+        mode=_optional(args, "mode", str) or "nearest",
+        window_min=float(_optional(args, "windowMin", (int, float)) or 0.05),
+        merge=_optional(args, "merge", str) or "sum",
+        merge_tolerance=float(_optional(args, "mergeTolerance", (int, float)) or 0.01),
+        mz_min=_optional(args, "mzMin", (int, float)),
+        mz_max=_optional(args, "mzMax", (int, float)),
+        min_intensity=_optional(args, "minIntensity", (int, float)),
+        normalize=bool(args.get("normalize", False)),
+        top_n=int(_optional(args, "topN", int) or 20),
+        write_csv=bool(args.get("writeCsv", True)),
+        max_inline_peaks=int(_optional(args, "maxInlinePeaks", int) or 2000),
+        **_convert_options(args),
+    )
+
+
+def op_scans(args: dict[str, Any]) -> dict[str, Any]:
+    """枚举每个保留时间点。"""
+
+    return _SERVICE.scans(
+        _require(args, "source", str),
+        output_dir=_optional(args, "outputDir", str),
+        stride=int(_optional(args, "stride", int) or 1),
+        mz_min=_optional(args, "mzMin", (int, float)),
+        mz_max=_optional(args, "mzMax", (int, float)),
+        write_csv=bool(args.get("writeCsv", True)),
+        max_records_inline=int(_optional(args, "maxRecordsInline", int) or 200),
+        **_convert_options(args),
+    )
+
+
+def op_close(args: dict[str, Any]) -> dict[str, Any]:
+    """释放缓存的文件句柄。"""
+
+    _SERVICE.close()
+    return {"ok": True}
+
+
+OPERATIONS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "ping": op_ping,
+    "probe": op_probe,
+    "convert": op_convert,
+    "tic": op_tic,
+    "spectrum": op_spectrum,
+    "scans": op_scans,
+    "close": op_close,
+}

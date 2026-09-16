@@ -1,0 +1,41 @@
+{
+  "status": "converted",
+  "mzmlPath": "C:\\data\\output\\sample.mzML",
+  "sizeMb": 7.1,
+  "elapsedS": 1.5,
+  "msconvertPath": "C:\\Tools\\ProteoWizard\\msconvert.exe",
+  "filters": [
+    "--filter",
+    "peakPicking vendor msLevel=1-",
+    "--filter",
+    "zeroSamples removeExtra"
+  ],
+  "command": [
+    "C:\\Tools\\ProteoWizard\\msconvert.exe",
+    "C:\\data\\2000-01-01\\sample.d",
+    "-o",
+    "C:\\data\\output",
+    "--outfile",
+    "sample.mzML",
+    "--mzML",
+    "--filter",
+    "peakPicking vendor msLevel=1-",
+    "--filter",
+    "zeroSamples removeExtra",
+    "--64",
+    "-z"
+  ],
+  "logTail": "ByteOrder_LittleEndian\n indexed=\"true\"\noutputPath: C:\\data\\output\nextension: .mzML\ncontactFilename: \nrunIndexSet: \nspectrum list filters:\n  peakPicking vendor msLevel=1-\n  zeroSamples removeExtra\nchromatogram list filters:\nfilenames:\n  C:\\data\\2000-01-01\\sample.d\nprocessing file: C:\\data\\2000-01-01\\sample.d\ncalculating source file checksums\nwriting output file: C:\\data\\output\\sample.mzML",
+  "verification": {
+    "checked": true,
+    "expectedScans": 87,
+    "actualScans": 87,
+    "matches": true,
+    "sourceRtRangeMin": [
+      0.0462666666666667,
+      1.4885
+    ]
+  },
+  "warnings": [],
+  "outputDir": "C:\\data\\output"
+}

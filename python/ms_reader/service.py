@@ -1,0 +1,342 @@
+"""插件的高层能力：probe / convert / tic / spectrum / scans。
+
+这一层把「转换 + 读取 + 落盘 + 摘要」串起来，向上给 bridge（供 DSH 工具调用）
+和 CLI 共用。所有方法的返回值都是可直接 JSON 序列化的字典，
+**大数组一律落盘，只回传摘要与文件路径**。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from .converter import convert_d_to_mzml, ensure_mzml, mzml_output_path
+from .d_metadata import read_d_metadata
+from .errors import MsError
+from .export import write_scans_csv, write_spectrum_csv, write_tic_csv
+from .mzml_reader import (
+    MzmlCache,
+    compare_tic_sources,
+    scan_overview,
+    spectrum_at,
+    spectrum_summary,
+    summarize_mzml,
+    tic_curve,
+)
+from .paths import derived_dir, resolve_output_dir, safe_name
+
+# 一次性内联回传的峰数上限：超过这个数量必须落盘，避免撑爆上下文。
+DEFAULT_TOP_N = 20
+MAX_INLINE_PEAKS = 2000
+
+
+def _is_mzml(path: Path) -> bool:
+    """判断输入是不是 mzML。"""
+
+    name = path.name.lower()
+    return name.endswith(".mzml") or name.endswith(".mzml.gz")
+
+
+class MsService:
+    """把转换、读取与落盘串起来的有状态服务。
+
+    实例持有 mzML 句柄缓存，适合常驻 worker 复用。
+    """
+
+    def __init__(self, cache: MzmlCache | None = None) -> None:
+        self.cache = cache if cache is not None else MzmlCache()
+
+    # -- 内部工具 ---------------------------------------------------------
+
+    def _resolve_mzml(
+        self,
+        source: str | Path,
+        output_dir: str | Path | None,
+        convert_options: dict[str, object],
+    ) -> tuple[Path, dict[str, object]]:
+        """把输入统一成 mzML 路径，必要时先转换。"""
+
+        source_path = Path(source).expanduser()
+        if _is_mzml(source_path):
+            if not source_path.is_file():
+                raise MsError("PATH_NOT_FOUND", f"找不到 mzML 文件：{source_path}")
+            return source_path.resolve(), {
+                "status": "input-is-mzml",
+                "mzmlPath": str(source_path.resolve()),
+                "warnings": [],
+            }
+
+        outcome = ensure_mzml(source_path, output_dir, **convert_options)
+        return Path(str(outcome["mzmlPath"])), outcome
+
+    def _handle(self, source: str | Path, output_dir: str | Path | None, **options: object):
+        """解析输入并取出（带索引的）文件句柄。"""
+
+        mzml_path, conversion = self._resolve_mzml(source, output_dir, options)
+        return self.cache.get(mzml_path), conversion
+
+    # -- 能力 -------------------------------------------------------------
+
+    def probe(
+        self,
+        source: str | Path,
+        *,
+        output_dir: str | Path | None = None,
+        deep: bool = True,
+    ) -> dict[str, object]:
+        """不转换就回答「这个文件里有什么」。
+
+        ``.d`` 走文件自带元数据（瞬时、零依赖）；
+        mzML 则打开并给出谱图数、RT 范围与峰数概况。
+        """
+
+        source_path = Path(source).expanduser()
+        if not source_path.exists():
+            raise MsError("PATH_NOT_FOUND", f"找不到输入路径：{source_path}")
+
+        if _is_mzml(source_path):
+            if not source_path.is_file():
+                raise MsError("NOT_A_FILE", f"{source_path} 不是文件。")
+            handle = self.cache.get(source_path)
+            return summarize_mzml(handle, deep=deep)
+
+        if not source_path.is_dir():
+            raise MsError(
+                "UNSUPPORTED_INPUT",
+                f"不支持的输入：{source_path}。请给安捷伦 .d 目录或 .mzML 文件。",
+            )
+
+        metadata = read_d_metadata(source_path)
+        cached_mzml = mzml_output_path(source_path, output_dir)
+        metadata["cachedMzml"] = {
+            "path": str(cached_mzml),
+            "exists": cached_mzml.exists(),
+            "sizeMb": (
+                round(cached_mzml.stat().st_size / (1024 * 1024), 2)
+                if cached_mzml.exists()
+                else None
+            ),
+        }
+        metadata["outputDir"] = str(resolve_output_dir(output_dir))
+        return metadata
+
+    def convert(
+        self,
+        source: str | Path,
+        *,
+        output_dir: str | Path | None = None,
+        overwrite: bool = False,
+        **options: object,
+    ) -> dict[str, object]:
+        """把 ``.d`` 转换成 mzML（输入已是 mzML 时直接回报）。"""
+
+        source_path = Path(source).expanduser()
+        if _is_mzml(source_path):
+            return {
+                "status": "input-is-mzml",
+                "mzmlPath": str(source_path.resolve()),
+                "message": "输入已经是 mzML，无需转换。",
+            }
+
+        outcome = convert_d_to_mzml(
+            source_path, output_dir, overwrite=overwrite, **options  # type: ignore[arg-type]
+        )
+        outcome["outputDir"] = str(resolve_output_dir(output_dir))
+        return outcome
+
+    def tic(
+        self,
+        source: str | Path,
+        *,
+        output_dir: str | Path | None = None,
+        source_kind: str = "chromatogram",
+        mz_min: float | None = None,
+        mz_max: float | None = None,
+        compare: bool = True,
+        write_csv: bool = True,
+        top_n: int = 10,
+        **options: object,
+    ) -> dict[str, object]:
+        """提取 TIC，并落盘完整曲线。"""
+
+        if source_kind not in ("chromatogram", "spectra"):
+            raise MsError(
+                "BAD_TIC_SOURCE",
+                f"source_kind 只能是 'chromatogram' 或 'spectra'，收到 {source_kind!r}。",
+            )
+        handle, conversion = self._handle(source, output_dir, **options)
+        retention_time, intensity, warnings = tic_curve(
+            handle, source=source_kind, mz_min=mz_min, mz_max=mz_max
+        )
+
+        apex_index = int(np.argmax(intensity))
+        result: dict[str, object] = {
+            "source": source_kind,
+            "mzmlPath": str(handle.path),
+            "pointCount": int(retention_time.size),
+            "rtStartMin": float(retention_time.min()),
+            "rtEndMin": float(retention_time.max()),
+            "maxIntensity": float(intensity.max()),
+            "apexRetentionTimeMin": float(retention_time[apex_index]),
+            "totalIntensity": float(intensity.sum()),
+            "warnings": list(dict.fromkeys(warnings + list(handle.warnings))),
+        }
+
+        # 取强度最高的若干个点，给模型一个能直接看的形状。
+        count = min(max(1, top_n), retention_time.size)
+        order = np.argsort(intensity)[::-1][:count]
+        result["topPoints"] = [
+            [round(float(retention_time[i]), 6), round(float(intensity[i]), 6)]
+            for i in sorted(order.tolist(), key=lambda i: float(retention_time[i]))
+        ]
+
+        if compare:
+            result["ticComparison"] = compare_tic_sources(handle)
+
+        if conversion.get("warnings"):
+            existing = result.get("warnings")
+            assert isinstance(existing, list)
+            result["warnings"] = existing + [
+                str(item) for item in conversion["warnings"]  # type: ignore[index]
+            ]
+
+        if write_csv:
+            target = derived_dir(output_dir, handle.path) / f"tic_{source_kind}.csv"
+            result["csvPath"] = write_tic_csv(target, retention_time, intensity)
+
+        if conversion.get("status") not in (None, "input-is-mzml"):
+            result["conversion"] = {
+                key: conversion.get(key)
+                for key in ("status", "mzmlPath", "elapsedS", "verification")
+            }
+        return result
+
+    def spectrum(
+        self,
+        source: str | Path,
+        *,
+        retention_time: float,
+        output_dir: str | Path | None = None,
+        mode: str = "nearest",
+        window_min: float = 0.05,
+        merge: str = "sum",
+        merge_tolerance: float = 0.01,
+        mz_min: float | None = None,
+        mz_max: float | None = None,
+        min_intensity: float | None = None,
+        normalize: bool = False,
+        top_n: int = DEFAULT_TOP_N,
+        write_csv: bool = True,
+        max_inline_peaks: int = MAX_INLINE_PEAKS,
+        **options: object,
+    ) -> dict[str, object]:
+        """读取指定保留时间的质谱图。"""
+
+        handle, conversion = self._handle(source, output_dir, **options)
+        raw = spectrum_at(
+            handle,
+            retention_time,
+            mode=mode,
+            window_min=window_min,
+            merge=merge,
+            merge_tolerance=merge_tolerance,
+            mz_min=mz_min,
+            mz_max=mz_max,
+            min_intensity=min_intensity,
+            normalize=normalize,
+            top_n=top_n,
+        )
+        summary = spectrum_summary(raw, top_n=top_n)
+        summary["mzmlPath"] = str(handle.path)
+        summary["filters"] = {
+            "mzMin": mz_min,
+            "mzMax": mz_max,
+            "minIntensity": min_intensity,
+            "normalize": normalize,
+        }
+        summary["merge"] = {"method": merge, "toleranceDa": merge_tolerance}
+
+        warnings = list(summary.get("warnings") or [])
+        warnings.extend(handle.warnings)
+        if conversion.get("warnings"):
+            warnings.extend(str(item) for item in conversion["warnings"])  # type: ignore[index]
+        summary["warnings"] = list(dict.fromkeys(warnings))
+
+        mz_values = raw["mz"]
+        intensity_values = raw["intensity"]
+        assert isinstance(mz_values, np.ndarray)
+        assert isinstance(intensity_values, np.ndarray)
+
+        if write_csv:
+            label = safe_name(f"rt{float(retention_time):.4f}min")
+            target = derived_dir(output_dir, handle.path) / f"spectrum_{label}.csv"
+            summary["csvPath"] = write_spectrum_csv(target, mz_values, intensity_values)
+
+        # 峰数不多时允许全量内联；否则只回传 top-N，并说明被省略了多少。
+        if mz_values.size and mz_values.size <= max(0, max_inline_peaks):
+            summary["allPeaks"] = [
+                [round(float(a), 6), round(float(b), 6)]
+                for a, b in zip(mz_values.tolist(), intensity_values.tolist())
+            ]
+        elif mz_values.size:
+            summary["omittedPeaks"] = int(mz_values.size - len(summary["topPeaks"]))  # type: ignore[arg-type]
+
+        if conversion.get("status") not in (None, "input-is-mzml"):
+            summary["conversion"] = {
+                key: conversion.get(key)
+                for key in ("status", "mzmlPath", "elapsedS", "verification")
+            }
+        return summary
+
+    def scans(
+        self,
+        source: str | Path,
+        *,
+        output_dir: str | Path | None = None,
+        stride: int = 1,
+        mz_min: float | None = None,
+        mz_max: float | None = None,
+        write_csv: bool = True,
+        max_records_inline: int = 200,
+        **options: object,
+    ) -> dict[str, object]:
+        """枚举每个保留时间点的质谱概况（峰数、逐谱 TIC）。"""
+
+        handle, conversion = self._handle(source, output_dir, **options)
+        overview = scan_overview(
+            handle, mz_min=mz_min, mz_max=mz_max, stride=stride
+        )
+        records = overview.pop("records")
+        assert isinstance(records, list)
+
+        result: dict[str, object] = {
+            "mzmlPath": str(handle.path),
+            **overview,
+        }
+        if len(records) <= max(0, max_records_inline):
+            result["records"] = records
+        else:
+            # 只内联等间隔抽样的若干条，完整的在 CSV 里。
+            # 步长必须向上取整：60 条记录配 50 条上限时，floor 会得到步长 1，
+            # 结果一条都没被裁掉。
+            cap = max(1, max_records_inline)
+            step = max(1, -(-len(records) // cap))
+            result["records"] = records[::step]
+            result["recordsOmitted"] = len(records) - len(result["records"])
+
+        if write_csv:
+            target = derived_dir(output_dir, handle.path) / "scans.csv"
+            result["csvPath"] = write_scans_csv(target, records)
+
+        if conversion.get("status") not in (None, "input-is-mzml"):
+            result["conversion"] = {
+                key: conversion.get(key)
+                for key in ("status", "mzmlPath", "elapsedS", "verification")
+            }
+        return result
+
+    def close(self) -> None:
+        """释放所有缓存的文件句柄。"""
+
+        self.cache.close_all()

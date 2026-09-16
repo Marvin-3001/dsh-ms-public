@@ -1,0 +1,10 @@
+{
+  "status": "reused",
+  "mzmlPath": "C:\\data\\output\\sample.mzML",
+  "sizeMb": 7.1,
+  "elapsedS": 0.0,
+  "msconvertPath": "C:\\Tools\\ProteoWizard\\msconvert.exe",
+  "filters": [],
+  "message": "已存在同名 mzML，直接复用；需要重转请传 overwrite=true。",
+  "outputDir": "C:\\data\\output"
+}

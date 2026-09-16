@@ -1,0 +1,219 @@
+"""命令行入口：不装插件也能直接用这套能力。
+
+用法示例::
+
+    python -m ms_reader probe "E:/data/sample.d"
+    python -m ms_reader convert "E:/data/sample.d"
+    python -m ms_reader tic "E:/data/sample.d" --source-kind spectra
+    python -m ms_reader spectrum "E:/data/sample.d" --rt 12.34 --mode apex
+    python -m ms_reader scans "E:/data/sample.d" --stride 10
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any
+
+from .errors import MsError
+from .service import MsService
+
+
+def _json_default(value: Any) -> Any:
+    """兜底处理 numpy 标量等不可直接序列化的类型。"""
+
+    item = getattr(value, "item", None)
+    if callable(item):
+        return item()
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    return str(value)
+
+
+def _dump(payload: dict[str, Any]) -> None:
+    """把结果以 UTF-8 JSON 打到标准输出。"""
+
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default))
+    sys.stdout.write("\n")
+
+
+def _add_common(parser: argparse.ArgumentParser) -> None:
+    """加上所有子命令共用的参数。"""
+
+    parser.add_argument("source", help="安捷伦 .d 目录或 .mzML 文件")
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="mzML 与派生 CSV 的输出目录；默认 <当前目录>/output",
+    )
+
+
+def _add_convert_options(parser: argparse.ArgumentParser) -> None:
+    """加上转换相关参数。"""
+
+    parser.add_argument("--peak-picking", choices=("vendor", "true"), default="vendor")
+    parser.add_argument("--threshold-mode", choices=("absolute", "relative"), default=None)
+    parser.add_argument("--threshold-value", type=float, default=None)
+    parser.add_argument(
+        "--threshold-orientation",
+        choices=("most-intense", "least-intense"),
+        default="most-intense",
+    )
+    parser.add_argument("--msconvert-path", default=None)
+    parser.add_argument("--timeout-s", type=float, default=1800.0)
+    parser.add_argument("--overwrite", action="store_true")
+
+
+def _convert_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """从命令行参数取出转换选项。"""
+
+    return {
+        "peak_picking": args.peak_picking,
+        "threshold_mode": args.threshold_mode,
+        "threshold_value": args.threshold_value,
+        "threshold_orientation": args.threshold_orientation,
+        "msconvert_path": args.msconvert_path,
+        "timeout_s": args.timeout_s,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """构造命令行解析器。"""
+
+    parser = argparse.ArgumentParser(
+        prog="ms_reader",
+        description="安捷伦 .d -> mzML 转换，以及 TIC 与任意保留时间质谱的读取。",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    probe = subparsers.add_parser("probe", help="读元数据，不转换")
+    _add_common(probe)
+    probe.add_argument("--shallow", action="store_true", help="mzML 只做浅层概况")
+
+    convert = subparsers.add_parser("convert", help=".d 转 mzML")
+    _add_common(convert)
+    _add_convert_options(convert)
+
+    tic = subparsers.add_parser("tic", help="提取 TIC")
+    _add_common(tic)
+    _add_convert_options(tic)
+    tic.add_argument(
+        "--source-kind", choices=("chromatogram", "spectra"), default="chromatogram"
+    )
+    tic.add_argument("--mz-min", type=float, default=None)
+    tic.add_argument("--mz-max", type=float, default=None)
+    tic.add_argument("--no-csv", action="store_true")
+    tic.add_argument("--no-compare", action="store_true")
+    tic.add_argument("--top-n", type=int, default=10, help="内联回传的强度最高点数")
+
+    spectrum = subparsers.add_parser("spectrum", help="读取指定保留时间的质谱")
+    _add_common(spectrum)
+    _add_convert_options(spectrum)
+    spectrum.add_argument("--rt", type=float, required=True, help="目标保留时间（分钟）")
+    spectrum.add_argument("--mode", choices=("nearest", "apex", "window"), default="nearest")
+    spectrum.add_argument("--window-min", type=float, default=0.05)
+    spectrum.add_argument("--merge", choices=("sum", "mean"), default="sum")
+    spectrum.add_argument("--merge-tolerance", type=float, default=0.01)
+    spectrum.add_argument("--mz-min", type=float, default=None)
+    spectrum.add_argument("--mz-max", type=float, default=None)
+    spectrum.add_argument("--min-intensity", type=float, default=None)
+    spectrum.add_argument("--normalize", action="store_true")
+    spectrum.add_argument("--top-n", type=int, default=20)
+    spectrum.add_argument("--no-csv", action="store_true")
+
+    scans = subparsers.add_parser("scans", help="枚举每个保留时间点")
+    _add_common(scans)
+    _add_convert_options(scans)
+    scans.add_argument("--stride", type=int, default=1)
+    scans.add_argument("--mz-min", type=float, default=None)
+    scans.add_argument("--mz-max", type=float, default=None)
+    scans.add_argument("--no-csv", action="store_true")
+    scans.add_argument("--max-records-inline", type=int, default=200)
+
+    return parser
+
+
+def run(args: argparse.Namespace) -> dict[str, Any]:
+    """执行一个子命令并返回结果字典。"""
+
+    service = MsService()
+    try:
+        if args.command == "probe":
+            return service.probe(args.source, output_dir=args.output_dir, deep=not args.shallow)
+
+        if args.command == "convert":
+            return service.convert(
+                args.source,
+                output_dir=args.output_dir,
+                overwrite=args.overwrite,
+                **_convert_kwargs(args),
+            )
+
+        if args.command == "tic":
+            return service.tic(
+                args.source,
+                output_dir=args.output_dir,
+                source_kind=args.source_kind,
+                mz_min=args.mz_min,
+                mz_max=args.mz_max,
+                compare=not args.no_compare,
+                write_csv=not args.no_csv,
+                top_n=args.top_n,
+                **_convert_kwargs(args),
+            )
+
+        if args.command == "spectrum":
+            return service.spectrum(
+                args.source,
+                retention_time=args.rt,
+                output_dir=args.output_dir,
+                mode=args.mode,
+                window_min=args.window_min,
+                merge=args.merge,
+                merge_tolerance=args.merge_tolerance,
+                mz_min=args.mz_min,
+                mz_max=args.mz_max,
+                min_intensity=args.min_intensity,
+                normalize=args.normalize,
+                top_n=args.top_n,
+                write_csv=not args.no_csv,
+                **_convert_kwargs(args),
+            )
+
+        if args.command == "scans":
+            return service.scans(
+                args.source,
+                output_dir=args.output_dir,
+                stride=args.stride,
+                mz_min=args.mz_min,
+                mz_max=args.mz_max,
+                write_csv=not args.no_csv,
+                max_records_inline=args.max_records_inline,
+                **_convert_kwargs(args),
+            )
+
+        raise MsError("UNKNOWN_COMMAND", f"未知子命令：{args.command}")
+    finally:
+        service.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI 主函数。"""
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        _dump(run(args))
+    except MsError as error:
+        _dump({"ok": False, "error": error.to_dict()})
+        return 2
+    except Exception as error:  # noqa: BLE001 - CLI 不该抛 traceback
+        _dump({"ok": False, "error": {"code": "INTERNAL", "message": f"{type(error).__name__}: {error}"}})
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

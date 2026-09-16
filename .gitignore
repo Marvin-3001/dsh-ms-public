@@ -1,0 +1,23 @@
+# 插件专用虚拟环境（含 pymzML）。随仓库目录存在，但绝不入库。
+.venv/
+
+# 转换产物与派生 CSV。插件默认输出目录就是 python/output。
+output/
+
+# 离线安装时用 tools/build_wheelhouse.py 重建出来的 wheelhouse
+build/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Node。node_modules/@deepseek-ai/* 是指向本机 harness 安装副本的 junction。
+node_modules/
+.pnpm-store/
+
+# 编辑器与系统
+.idea/
+.vscode/
+desktop.ini
+Thumbs.db

@@ -1,0 +1,788 @@
+"""读取 mzML：TIC 曲线，以及任意保留时间对应的质谱图。
+
+设计要点（都来自对真实数据的实测）：
+
+* **索引只建一次**：遍历一遍文件记录 (保留时间, 谱图 ID, ms level)。
+  实测 1191 张谱只需 0.28 s，之后按 ID 直读一张约 1 ms。
+* **大数组不回传**：6000 个峰全量 JSON 约 62 KB，而只回传前 20 个峰不到 400 B。
+  所以本模块只负责算，落盘交给 :mod:`ms_reader.export`。
+* **TIC 有两条来源**：mzML 自带的 TIC 色谱，和把每张谱的强度求和。
+  实测两者数值可差数个数量级（vendor 的 TIC 与导出的峰表不同源），
+  因此必须由调用方显式选择，并把差异如实报出来。
+* **空谱是真实存在的**：实测 87 张谱里有 1 张 0 个峰。
+  所以遇到空谱只记录并告警，不当作错误。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+import time
+from typing import Any
+
+import numpy as np
+
+from .errors import MsError
+from .pymzml_support import close_reader, open_reader
+
+# 读谱模式。
+SCAN_MODES = ("nearest", "apex", "window")
+MERGE_METHODS = ("sum", "mean")
+
+
+@dataclass
+class MzmlHandle:
+    """一个已建立索引、可随机访问的 mzML 文件。"""
+
+    path: Path
+    reader: Any
+    retention_times: np.ndarray
+    spectrum_ids: np.ndarray
+    ms_levels: np.ndarray
+    source_mtime: float
+    source_size: int
+    direct_access: bool = True
+    warnings: list[str] = field(default_factory=list)
+    _tic_chromatogram: tuple[np.ndarray, np.ndarray] | None = None
+    _tic_from_spectra: tuple[np.ndarray, np.ndarray] | None = None
+
+    @property
+    def scan_count(self) -> int:
+        """谱图总数。"""
+
+        return int(self.retention_times.size)
+
+    def close(self) -> None:
+        """关闭底层文件句柄。"""
+
+        close_reader(self.reader)
+
+
+class MzmlCache:
+    """按需打开、按修改时间失效的 mzML 句柄缓存。
+
+    常驻 worker 会反复访问同一个文件；缓存既避免重复建索引，
+    也避免反复开关文件句柄。
+    """
+
+    def __init__(self, max_entries: int = 4) -> None:
+        self._handles: dict[str, MzmlHandle] = {}
+        self._max_entries = max(1, max_entries)
+
+    def get(self, mzml_path: str | Path) -> MzmlHandle:
+        """取（必要时先建）一个文件的句柄。"""
+
+        path = Path(mzml_path).expanduser().resolve()
+        if not path.is_file():
+            raise MsError("PATH_NOT_FOUND", f"找不到 mzML 文件：{path}")
+
+        stat = path.stat()
+        cached = self._handles.get(str(path))
+        if cached is not None:
+            if (
+                cached.source_mtime == stat.st_mtime
+                and cached.source_size == stat.st_size
+            ):
+                return cached
+            # 文件被重新生成过，旧的索引与句柄都作废。
+            cached.close()
+            del self._handles[str(path)]
+
+        if len(self._handles) >= self._max_entries:
+            oldest = next(iter(self._handles))
+            self._handles.pop(oldest).close()
+
+        handle = build_handle(path, stat.st_mtime, stat.st_size)
+        self._handles[str(path)] = handle
+        return handle
+
+    def close_all(self) -> None:
+        """关闭全部缓存句柄。"""
+
+        for handle in self._handles.values():
+            handle.close()
+        self._handles.clear()
+
+
+def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
+    """遍历一次 mzML，建立 (RT, 谱图 ID, ms level) 索引。"""
+
+    reader = open_reader(path)
+    retention_times: list[float] = []
+    spectrum_ids: list[Any] = []
+    ms_levels: list[int] = []
+    skipped = 0
+
+    for spectrum in reader:
+        try:
+            retention_time = float(spectrum.scan_time_in_minutes())
+            spectrum_id = spectrum.ID
+        except (AttributeError, TypeError, ValueError):
+            skipped += 1
+            continue
+        if not np.isfinite(retention_time) or spectrum_id is None:
+            skipped += 1
+            continue
+        retention_times.append(retention_time)
+        spectrum_ids.append(spectrum_id)
+        try:
+            level = int(spectrum.ms_level)
+        except (AttributeError, TypeError, ValueError):
+            level = 1
+        ms_levels.append(level if level >= 1 else 1)
+
+    if not retention_times:
+        close_reader(reader)
+        raise MsError(
+            "NO_SPECTRA",
+            f"{path} 里没有读取到任何带保留时间的质谱数据；"
+            "如果这是空文件或被截断的转换结果，请重新转换。",
+        )
+
+    handle = MzmlHandle(
+        path=path,
+        reader=reader,
+        retention_times=np.asarray(retention_times, dtype=float),
+        spectrum_ids=np.asarray(spectrum_ids, dtype=object),
+        ms_levels=np.asarray(ms_levels, dtype=int),
+        source_mtime=mtime,
+        source_size=size,
+    )
+    if skipped:
+        handle.warnings.append(f"有 {skipped} 张谱图缺少可用的保留时间或 ID，已跳过。")
+    return handle
+
+
+def _extract(spectrum: Any) -> tuple[np.ndarray, np.ndarray, int]:
+    """从 pymzML 谱对象里取出 m/z、强度与 ms level。"""
+
+    mz_values = np.asarray(spectrum.mz, dtype=float)
+    intensity_values = np.asarray(spectrum.i, dtype=float)
+    if mz_values.shape != intensity_values.shape:
+        raise MsError(
+            "MALFORMED_SPECTRUM",
+            f"谱图 {getattr(spectrum, 'ID', '?')} 的 m/z 与强度数组长度不一致。",
+        )
+    try:
+        level = int(spectrum.ms_level)
+    except (AttributeError, TypeError, ValueError):
+        level = 1
+    return mz_values, intensity_values, (level if level >= 1 else 1)
+
+
+def read_spectrum_by_index(
+    handle: MzmlHandle, index: int
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """按索引读取一张质谱。
+
+    优先用 mzML 索引直接定位（实测约 1 ms）；文件没有索引时，
+    退化为重新遍历一次文件，并在 handle 上留下告警。
+    """
+
+    if index < 0 or index >= handle.scan_count:
+        raise MsError(
+            "SCAN_INDEX_OUT_OF_RANGE",
+            f"谱图索引 {index} 超出范围 0..{handle.scan_count - 1}。",
+        )
+
+    if handle.direct_access:
+        try:
+            return _extract(handle.reader[handle.spectrum_ids[index]])
+        except MsError:
+            raise
+        except Exception as error:  # noqa: BLE001 - 索引缺失时 pymzML 报错类型不定
+            handle.direct_access = False
+            handle.warnings.append(
+                "mzML 缺少可用索引，随机读取已退化为逐张遍历（会明显变慢）；"
+                f"原始错误：{type(error).__name__}: {error}",
+            )
+
+    with open_reader(handle.path) as reader:
+        try:
+            for position, spectrum in enumerate(reader):
+                if position == index:
+                    return _extract(spectrum)
+        finally:
+            close_reader(reader)
+
+    raise MsError(
+        "SCAN_NOT_FOUND",
+        f"遍历整个文件也没有找到第 {index} 张谱图，文件可能在读取期间被改动。",
+    )
+
+
+# --------------------------------------------------------------------------
+# TIC
+# --------------------------------------------------------------------------
+
+
+def tic_from_chromatogram(handle: MzmlHandle) -> tuple[np.ndarray, np.ndarray]:
+    """读取 mzML 里自带的 TIC 色谱。"""
+
+    if handle._tic_chromatogram is not None:
+        return handle._tic_chromatogram
+
+    try:
+        chromatogram = handle.reader["TIC"]
+        peaks = np.asarray(chromatogram.peaks(), dtype=float).reshape(-1, 2)
+    except Exception as error:  # noqa: BLE001 - 不同文件缺 TIC 的报错类型不一
+        raise MsError(
+            "NO_TIC",
+            "这个 mzML 里没有 TIC 色谱。可以改用 source='spectra' "
+            "把每张谱的强度求和来得到 TIC。",
+        ) from error
+
+    if peaks.size == 0:
+        raise MsError(
+            "NO_TIC",
+            "mzML 里的 TIC 色谱是空的。可以改用 source='spectra' 现场求和。",
+        )
+
+    valid = np.all(np.isfinite(peaks), axis=1)
+    peaks = peaks[valid]
+    if peaks.size == 0:
+        raise MsError("NO_TIC", "mzML 的 TIC 色谱全是无效数值。")
+
+    handle._tic_chromatogram = (peaks[:, 0], peaks[:, 1])
+    return handle._tic_chromatogram
+
+
+def tic_from_spectra(
+    handle: MzmlHandle,
+    mz_min: float | None = None,
+    mz_max: float | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """把每张谱的强度求和当作 TIC。"""
+
+    cacheable = mz_min is None and mz_max is None
+    if cacheable and handle._tic_from_spectra is not None:
+        return handle._tic_from_spectra
+
+    sums = np.empty(handle.scan_count, dtype=float)
+    empty_scans = 0
+    for index in range(handle.scan_count):
+        mz_values, intensity_values, _ = read_spectrum_by_index(handle, index)
+        if mz_values.size == 0:
+            empty_scans += 1
+            sums[index] = 0.0
+            continue
+        if mz_min is None and mz_max is None:
+            sums[index] = float(intensity_values.sum())
+            continue
+        mask = np.isfinite(mz_values)
+        if mz_min is not None:
+            mask &= mz_values >= mz_min
+        if mz_max is not None:
+            mask &= mz_values <= mz_max
+        sums[index] = float(intensity_values[mask].sum())
+
+    if empty_scans:
+        message = f"有 {empty_scans} 张谱图没有数据点，其 TIC 记为 0。"
+        if message not in handle.warnings:
+            handle.warnings.append(message)
+
+    curve = (handle.retention_times.copy(), sums)
+    if cacheable:
+        handle._tic_from_spectra = curve
+    return curve
+
+
+def tic_curve(
+    handle: MzmlHandle,
+    source: str = "chromatogram",
+    mz_min: float | None = None,
+    mz_max: float | None = None,
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """按指定来源取 TIC 曲线。
+
+    :param handle: 已建索引的文件句柄。
+    :param source: ``chromatogram``（mzML 自带）或 ``spectra``（逐谱求和）。
+    :param mz_min: 只求和该 m/z 以上的信号（仅 ``spectra`` 有意义）。
+    :param mz_max: 只求和该 m/z 以下的信号（仅 ``spectra`` 有意义）。
+    :returns: ``(retention_time, intensity, warnings)``。
+    :raises MsError: source 取值非法。
+    """
+
+    if source == "chromatogram":
+        retention_time, intensity = tic_from_chromatogram(handle)
+        warnings: list[str] = []
+    elif source == "spectra":
+        retention_time, intensity = tic_from_spectra(handle, mz_min, mz_max)
+        warnings = []
+    else:
+        raise MsError(
+            "BAD_TIC_SOURCE",
+            f"source 只能是 'chromatogram' 或 'spectra'，收到 {source!r}。",
+        )
+
+    if retention_time.size == 0:
+        raise MsError("NO_TIC", "TIC 曲线为空。")
+    return retention_time, intensity, warnings
+
+
+def compare_tic_sources(handle: MzmlHandle) -> dict[str, object]:
+    """比较两种 TIC 来源，把差异如实报出来。
+
+    实测这个差异非常大（vendor TIC 与导出的峰表不同源），
+    所以只要两条都能拿到就提示调用方，避免默默用了错的那条。
+    """
+
+    result: dict[str, object] = {}
+    try:
+        chrom_rt, chrom_i = tic_from_chromatogram(handle)
+        result["chromatogram"] = {
+            "points": int(chrom_rt.size),
+            "maxIntensity": float(chrom_i.max()),
+            "maxRetentionTimeMin": float(chrom_rt[int(np.argmax(chrom_i))]),
+        }
+    except MsError as error:
+        result["chromatogram"] = {"error": error.message}
+    try:
+        spec_rt, spec_i = tic_from_spectra(handle)
+        result["spectra"] = {
+            "points": int(spec_rt.size),
+            "maxIntensity": float(spec_i.max()),
+            "maxRetentionTimeMin": float(spec_rt[int(np.argmax(spec_i))]),
+        }
+    except MsError as error:
+        result["spectra"] = {"error": error.message}
+
+    chrom = result.get("chromatogram")
+    spec = result.get("spectra")
+    if isinstance(chrom, dict) and isinstance(spec, dict):
+        if "maxIntensity" in chrom and "maxIntensity" in spec:
+            higher = max(float(chrom["maxIntensity"]), float(spec["maxIntensity"]))
+            lower = min(float(chrom["maxIntensity"]), float(spec["maxIntensity"]))
+            if lower > 0:
+                result["ratio"] = round(higher / lower, 2)
+            result["note"] = (
+                "两种 TIC 来源的数值不同源（vendor TIC 通常远大于导出峰表之和），"
+                "选择哪一条取决于用途：与仪器界面比对用 chromatogram，"
+                "与谱图峰表一致用 spectra。"
+            )
+    return result
+
+
+# --------------------------------------------------------------------------
+# 选点与读谱
+# --------------------------------------------------------------------------
+
+
+def nearest_index(retention_times: np.ndarray, target: float) -> int:
+    """二分查找距离目标 RT 最近的扫描点；并列时取较早的一张。"""
+
+    if retention_times.size == 0:
+        raise MsError("NO_SPECTRA", "谱图索引为空。")
+    insertion = int(np.searchsorted(retention_times, target))
+    candidates: list[int] = []
+    if insertion > 0:
+        candidates.append(insertion - 1)
+    if insertion < retention_times.size:
+        candidates.append(insertion)
+    return min(candidates, key=lambda i: abs(retention_times[i] - target))
+
+
+def window_indices(
+    retention_times: np.ndarray, target: float, window_min: float
+) -> np.ndarray:
+    """返回 ``[target-window, target+window]`` 内的扫描点索引。"""
+
+    if window_min < 0:
+        raise MsError("BAD_WINDOW", "window_min 不能为负数。")
+    mask = np.abs(retention_times - target) <= window_min
+    return np.flatnonzero(mask)
+
+
+def merge_spectra(
+    mz_blocks: list[np.ndarray],
+    intensity_blocks: list[np.ndarray],
+    tolerance: float,
+    method: str = "sum",
+) -> tuple[np.ndarray, np.ndarray]:
+    """把多张谱按 m/z 聚类合并成一张。
+
+    :param mz_blocks: 每张谱的 m/z 数组。
+    :param intensity_blocks: 每张谱的强度数组。
+    :param tolerance: 同一簇内允许的 m/z 跨度（Da）。
+    :param method: ``sum`` 累加强度，``mean`` 取平均强度。
+    :returns: 合并后的 ``(mz, intensity)``，按 m/z 升序。
+    """
+
+    if method not in MERGE_METHODS:
+        raise MsError(
+            "BAD_MERGE_METHOD",
+            f"merge 只能是 {MERGE_METHODS} 之一，收到 {method!r}。",
+        )
+    if tolerance <= 0:
+        raise MsError("BAD_TOLERANCE", "merge_tolerance 必须为正数。")
+
+    usable_mz = [block for block in mz_blocks if block.size]
+    if not usable_mz:
+        return np.asarray([], dtype=float), np.asarray([], dtype=float)
+
+    mz_all = np.concatenate(usable_mz)
+    intensity_all = np.concatenate(
+        [block for block in intensity_blocks if block.size]
+    )
+    order = np.argsort(mz_all, kind="stable")
+    mz_all = mz_all[order]
+    intensity_all = intensity_all[order]
+
+    # 相邻峰距离超过容差就开新簇。
+    breaks = np.flatnonzero(np.diff(mz_all) > tolerance) + 1
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [mz_all.size]))
+
+    merged_mz = np.empty(starts.size, dtype=float)
+    merged_intensity = np.empty(starts.size, dtype=float)
+    for position, (start, end) in enumerate(zip(starts, ends)):
+        block_intensity = intensity_all[start:end]
+        block_mz = mz_all[start:end]
+        total = float(block_intensity.sum())
+        if method == "sum":
+            merged_intensity[position] = total
+        else:
+            merged_intensity[position] = total / max(1, block_intensity.size)
+        # 用强度加权平均代表该簇的 m/z，强度全为 0 时退化为算术平均。
+        merged_mz[position] = (
+            float(np.average(block_mz, weights=block_intensity))
+            if total > 0
+            else float(block_mz.mean())
+        )
+    return merged_mz, merged_intensity
+
+
+def prepare_spectrum(
+    mz_values: np.ndarray,
+    intensity_values: np.ndarray,
+    *,
+    mz_min: float | None = None,
+    mz_max: float | None = None,
+    min_intensity: float | None = None,
+    normalize: bool = False,
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """按 m/z 范围、强度阈值过滤，并按需归一化到基峰为 100。
+
+    :returns: ``(mz, intensity, normalized)``；范围内没有点时返回空数组
+        而不是抛错——空谱是真实存在的，调用方需要能把「本来就没有」和
+        「筛选条件太严」区分开。
+    """
+
+    if mz_min is not None and mz_max is not None and mz_min >= mz_max:
+        raise MsError("BAD_MZ_RANGE", "mz_min 必须小于 mz_max。")
+
+    mask = np.isfinite(mz_values) & np.isfinite(intensity_values)
+    if mz_min is not None:
+        mask &= mz_values >= mz_min
+    if mz_max is not None:
+        mask &= mz_values <= mz_max
+    if min_intensity is not None:
+        mask &= intensity_values >= min_intensity
+
+    selected_mz = mz_values[mask].astype(float, copy=True)
+    selected_intensity = intensity_values[mask].astype(float, copy=True)
+
+    normalized = False
+    if normalize and selected_intensity.size:
+        maximum = float(selected_intensity.max())
+        if maximum > 0:
+            selected_intensity *= 100.0 / maximum
+            normalized = True
+    return selected_mz, selected_intensity, normalized
+
+
+def select_scan(
+    handle: MzmlHandle,
+    target_rt: float,
+    *,
+    mode: str = "nearest",
+    window_min: float = 0.05,
+) -> tuple[list[int], list[str]]:
+    """按模式挑出要读取的扫描点索引。
+
+    :param handle: 文件句柄。
+    :param target_rt: 目标保留时间（分钟）。
+    :param mode: ``nearest`` 最近一张；``apex`` 窗口内 TIC 最高的一张；
+        ``window`` 窗口内全部。
+    :param window_min: 搜索/合并半窗宽（分钟）。
+    :returns: ``(索引列表, 告警)``。
+    """
+
+    if mode not in SCAN_MODES:
+        raise MsError(
+            "BAD_SCAN_MODE",
+            f"mode 只能是 {SCAN_MODES} 之一，收到 {mode!r}。",
+        )
+    if not np.isfinite(target_rt):
+        raise MsError("BAD_RETENTION_TIME", "target_rt 必须是有限数值。")
+
+    warnings: list[str] = []
+    rt_min = float(handle.retention_times.min())
+    rt_max = float(handle.retention_times.max())
+    if target_rt < rt_min or target_rt > rt_max:
+        warnings.append(
+            f"请求的保留时间 {target_rt:g} min 超出数据范围 "
+            f"[{rt_min:.4f}, {rt_max:.4f}] min，将返回最近的边界扫描点。"
+        )
+
+    if mode == "nearest":
+        return [nearest_index(handle.retention_times, target_rt)], warnings
+
+    candidates = window_indices(handle.retention_times, target_rt, window_min)
+    if candidates.size == 0:
+        nearest = nearest_index(handle.retention_times, target_rt)
+        warnings.append(
+            f"在 {target_rt:g} ± {window_min:g} min 内没有任何扫描点，"
+            "已退化为最近的一张谱。"
+        )
+        return [nearest], warnings
+
+    if mode == "window":
+        return candidates.tolist(), warnings
+
+    # apex：窗口内逐张读，取总强度最大者。
+    best_index = int(candidates[0])
+    best_total = -1.0
+    for index in candidates.tolist():
+        _, intensity_values, _ = read_spectrum_by_index(handle, index)
+        total = float(intensity_values.sum()) if intensity_values.size else 0.0
+        if total > best_total:
+            best_total = total
+            best_index = index
+    return [best_index], warnings
+
+
+def spectrum_at(
+    handle: MzmlHandle,
+    target_rt: float,
+    *,
+    mode: str = "nearest",
+    window_min: float = 0.05,
+    merge: str = "sum",
+    merge_tolerance: float = 0.01,
+    mz_min: float | None = None,
+    mz_max: float | None = None,
+    min_intensity: float | None = None,
+    normalize: bool = False,
+    top_n: int = 20,
+) -> dict[str, object]:
+    """取出指定保留时间对应的质谱图，并给出摘要。
+
+    :returns: 可直接 JSON 序列化的摘要；完整峰表由调用方落盘。
+        键 ``mz``/``intensity`` 保存 numpy 数组，供落盘使用，
+        因此这个返回值本身不适合直接 JSON 化——用
+        :func:`spectrum_summary` 取可序列化部分。
+    """
+
+    if top_n < 1:
+        raise MsError("BAD_TOP_N", "top_n 至少为 1。")
+
+    indices, warnings = select_scan(
+        handle, target_rt, mode=mode, window_min=window_min
+    )
+
+    mz_blocks: list[np.ndarray] = []
+    intensity_blocks: list[np.ndarray] = []
+    levels: list[int] = []
+    for index in indices:
+        mz_values, intensity_values, level = read_spectrum_by_index(handle, index)
+        mz_blocks.append(mz_values)
+        intensity_blocks.append(intensity_values)
+        levels.append(level)
+
+    if mode == "window" and len(indices) > 1:
+        mz_values, intensity_values = merge_spectra(
+            mz_blocks, intensity_blocks, merge_tolerance, merge
+        )
+    else:
+        mz_values, intensity_values = mz_blocks[0], intensity_blocks[0]
+
+    empty_raw = mz_values.size == 0
+    raw_peak_count = int(mz_values.size)
+    raw_mz_min = float(mz_values.min()) if mz_values.size else None
+    raw_mz_max = float(mz_values.max()) if mz_values.size else None
+
+    mz_values, intensity_values, normalized = prepare_spectrum(
+        mz_values,
+        intensity_values,
+        mz_min=mz_min,
+        mz_max=mz_max,
+        min_intensity=min_intensity,
+        normalize=normalize,
+    )
+
+    if empty_raw:
+        warnings.append(
+            f"保留时间 {handle.retention_times[indices[0]]:.4f} min 处的扫描点本身没有数据点（空谱）。"
+        )
+    elif mz_values.size == 0:
+        # 把未过滤前的真实范围报出来：调用方最需要知道的是「数据根本不在这里」。
+        warnings.append(
+            f"筛选之后没有任何峰，但该扫描点本身有 {raw_peak_count} 个峰，"
+            f"实际 m/z 范围是 {raw_mz_min:.4f}~{raw_mz_max:.4f}。"
+            "请检查 mz_min/mz_max 或 min_intensity 是否设错。"
+        )
+
+    used_rt = float(handle.retention_times[indices[len(indices) // 2]])
+    return {
+        "requestedRetentionTimeMin": float(target_rt),
+        "usedRetentionTimeMin": used_rt,
+        "deltaRetentionTimeMin": float(used_rt - target_rt),
+        "mode": mode,
+        "scansUsed": len(indices),
+        "scanIndex": indices[0],
+        "msLevels": sorted(set(levels)),
+        "rawPeakCount": raw_peak_count,
+        "rawMzMin": raw_mz_min,
+        "rawMzMax": raw_mz_max,
+        "mzMin": float(mz_values.min()) if mz_values.size else None,
+        "mzMax": float(mz_values.max()) if mz_values.size else None,
+        "peakCount": int(mz_values.size),
+        "totalIntensity": float(intensity_values.sum()) if intensity_values.size else 0.0,
+        "normalized": normalized,
+        "warnings": warnings,
+        "mz": mz_values,
+        "intensity": intensity_values,
+    }
+
+
+def top_peaks(
+    mz_values: np.ndarray, intensity_values: np.ndarray, top_n: int
+) -> list[list[float]]:
+    """按强度取前 N 个峰，返回 ``[[mz, intensity], ...]``。"""
+
+    if mz_values.size == 0:
+        return []
+    count = min(top_n, mz_values.size)
+    order = np.argsort(intensity_values)[::-1][:count]
+    # 同强度时按 m/z 升序，保证输出可复现。
+    ordered = sorted(
+        order.tolist(),
+        key=lambda i: (-float(intensity_values[i]), float(mz_values[i])),
+    )
+    return [
+        [round(float(mz_values[i]), 6), round(float(intensity_values[i]), 6)]
+        for i in ordered
+    ]
+
+
+def spectrum_summary(result: dict[str, object], top_n: int = 20) -> dict[str, object]:
+    """把 :func:`spectrum_at` 的结果转成 JSON 可序列化的摘要。"""
+
+    mz_values = result["mz"]
+    intensity_values = result["intensity"]
+    assert isinstance(mz_values, np.ndarray)
+    assert isinstance(intensity_values, np.ndarray)
+
+    base_index = int(np.argmax(intensity_values)) if intensity_values.size else -1
+    summary = {
+        key: value
+        for key, value in result.items()
+        if key not in ("mz", "intensity")
+    }
+    summary["basePeakMz"] = (
+        round(float(mz_values[base_index]), 6) if base_index >= 0 else None
+    )
+    summary["basePeakIntensity"] = (
+        round(float(intensity_values[base_index]), 6) if base_index >= 0 else None
+    )
+    summary["topPeaks"] = top_peaks(mz_values, intensity_values, top_n)
+    return summary
+
+
+def scan_overview(
+    handle: MzmlHandle,
+    *,
+    mz_min: float | None = None,
+    mz_max: float | None = None,
+    stride: int = 1,
+) -> dict[str, object]:
+    """遍历所有扫描点，给出每张谱的峰数与 TIC 概览。
+
+    :param stride: 抽样步长；1 表示逐张都读。
+    :returns: 含 ``records``（落盘用）与统计量的字典。
+    """
+
+    if stride < 1:
+        raise MsError("BAD_STRIDE", "stride 至少为 1。")
+
+    records: list[dict[str, object]] = []
+    empty_scans = 0
+    for index in range(0, handle.scan_count, stride):
+        mz_values, intensity_values, _ = read_spectrum_by_index(handle, index)
+        mask = np.isfinite(mz_values) & np.isfinite(intensity_values)
+        if mz_min is not None:
+            mask &= mz_values >= mz_min
+        if mz_max is not None:
+            mask &= mz_values <= mz_max
+        selected = intensity_values[mask]
+        peak_count = int(selected.size)
+        if mz_values.size == 0:
+            empty_scans += 1
+        records.append(
+            {
+                "scanIndex": index,
+                "retentionTimeMin": round(float(handle.retention_times[index]), 6),
+                "msLevel": int(handle.ms_levels[index]),
+                "peakCount": peak_count,
+                "tic": float(selected.sum()) if peak_count else 0.0,
+            }
+        )
+
+    warnings = list(handle.warnings)
+    if empty_scans:
+        warnings.append(f"抽样范围内有 {empty_scans} 张空谱（0 个数据点）。")
+
+    tic_values = np.asarray([record["tic"] for record in records], dtype=float)
+    apex_position = int(np.argmax(tic_values)) if records else -1
+    return {
+        "records": records,
+        "sampledScans": len(records),
+        "stride": stride,
+        "scanCount": handle.scan_count,
+        "peakCountMedian": (
+            float(np.median([record["peakCount"] for record in records]))
+            if records
+            else 0.0
+        ),
+        "peakCountMax": max((record["peakCount"] for record in records), default=0),
+        "apexRetentionTimeMin": (
+            records[apex_position]["retentionTimeMin"] if apex_position >= 0 else None
+        ),
+        "apexIntensity": float(tic_values.max()) if records else 0.0,
+        "warnings": warnings,
+    }
+
+
+def summarize_mzml(handle: MzmlHandle, *, deep: bool = True) -> dict[str, object]:
+    """给出一个 mzML 的整体概况（供 probe 使用）。"""
+
+    retention_times = handle.retention_times
+    intervals = np.diff(retention_times)
+    summary: dict[str, object] = {
+        "kind": "mzml",
+        "path": str(handle.path),
+        "spectrumCount": handle.scan_count,
+        "rtStartMin": float(retention_times.min()),
+        "rtEndMin": float(retention_times.max()),
+        "medianScanIntervalMin": (
+            float(np.median(intervals)) if intervals.size else None
+        ),
+        "msLevels": sorted(set(int(level) for level in handle.ms_levels.tolist())),
+        "sizeMb": round(handle.source_size / (1024 * 1024), 2),
+        "warnings": list(handle.warnings),
+    }
+    if deep:
+        started = time.perf_counter()
+        overview = scan_overview(handle, stride=max(1, handle.scan_count // 500))
+        summary["peakCountMedian"] = overview["peakCountMedian"]
+        summary["peakCountMax"] = overview["peakCountMax"]
+        summary["sampledScans"] = overview["sampledScans"]
+        summary["apex"] = {
+            "retentionTimeMin": overview["apexRetentionTimeMin"],
+            "summedIntensity": overview["apexIntensity"],
+        }
+        summary["scanOverviewSeconds"] = round(time.perf_counter() - started, 3)
+        if overview["warnings"]:
+            summary["warnings"] = overview["warnings"]
+    return summary

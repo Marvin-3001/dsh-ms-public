@@ -1,0 +1,34 @@
+# dsh-ms bundle layer: inserts the plugin row into a profile.
+#
+# Only deployment-independent defaults live here, so this file stays portable and
+# the plugin repo contains no machine-specific absolute paths. Values that differ
+# per machine — the interpreter and the output directory — belong in the
+# consuming profile's own cordis.patch.yml, which overrides this row:
+#
+#   # ~/.dsh/profiles/<profile>/cordis.patch.yml
+#   - id: ms
+#     config:
+#       graceMs: 5000
+#       requestTimeoutMs: 2400000
+#       pythonPath: <plugin>/.venv/Scripts/python.exe
+#       outputDir: <somewhere outside the checkout>/output
+#
+# A patch replaces this whole `config` block, so a deployment that overrides the
+# row must restate every key it still wants.
+- insert:
+    - id: ms
+      name: dsh-ms
+      config:
+        # Grace period for terminating the Python worker's process tree.
+        graceMs: 5000
+        # Bound on one worker request. Deliberately larger than msconvert's own
+        # 1800 s timeout so the worker reports a conversion timeout itself,
+        # instead of the bridge killing a conversion that was still running.
+        requestTimeoutMs: 2400000
+        # pythonPath is omitted on purpose: lib/bridge.js resolves the venv that
+        # ships inside this package (<plugin>/.venv), falling back to `python` on
+        # PATH. Pin it only when the interpreter lives somewhere else.
+        #
+        # outputDir is omitted on purpose as well; the default is
+        # <current working directory>/output, and the resident worker runs
+        # with its working directory set to <plugin>/python.
