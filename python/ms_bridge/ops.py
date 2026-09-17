@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ms_reader.errors import MsError
-from ms_reader.service import MsService
+from ms_reader.service import MAX_INLINE_PEAKS, MsService
 
 # 常驻 worker 复用同一个服务实例，因而复用 mzML 句柄缓存。
 _SERVICE = MsService()
@@ -52,6 +52,8 @@ def _convert_options(args: dict[str, Any]) -> dict[str, Any]:
         "threshold_value": _optional(args, "thresholdValue", (int, float)),
         "threshold_orientation": _optional(args, "thresholdOrientation", str)
         or "most-intense",
+        # msconvert 的 int_set；"1-" 是所有水平，也是 ProteoWizard 自己的默认写法。
+        "ms_level": _optional(args, "msLevel", str) or "1-",
         "msconvert_path": _optional(args, "msconvertPath", str),
         "timeout_s": float(_optional(args, "timeoutS", (int, float)) or 1800.0),
     }
@@ -120,7 +122,7 @@ def op_spectrum(args: dict[str, Any]) -> dict[str, Any]:
         normalize=bool(args.get("normalize", False)),
         top_n=int(_optional(args, "topN", int) or 20),
         write_csv=bool(args.get("writeCsv", True)),
-        max_inline_peaks=int(_optional(args, "maxInlinePeaks", int) or 2000),
+        max_inline_peaks=int(_optional(args, "maxInlinePeaks", int) or MAX_INLINE_PEAKS),
         **_convert_options(args),
     )
 

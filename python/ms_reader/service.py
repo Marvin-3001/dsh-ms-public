@@ -27,8 +27,10 @@ from .mzml_reader import (
 from .paths import derived_dir, resolve_output_dir, safe_name
 
 # 一次性内联回传的峰数上限：超过这个数量必须落盘，避免撑爆上下文。
+# 这个值与工具 schema 里 `maxInlinePeaks` 声明的默认值必须一致，否则模型看到的
+# 是"声称 200、实际按别的数走"的错位。
 DEFAULT_TOP_N = 20
-MAX_INLINE_PEAKS = 2000
+MAX_INLINE_PEAKS = 200
 
 
 def _is_mzml(path: Path) -> bool:

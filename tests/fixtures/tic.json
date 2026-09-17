@@ -42,7 +42,7 @@
       "maxRetentionTimeMin": 0.11335
     },
     "ratio": 12.82,
-    "note": "两种 TIC 来源的数值不同源（vendor TIC 通常远大于导出峰表之和），选择哪一条取决于用途：与仪器界面比对用 chromatogram，与谱图峰表一致用 spectra。"
+    "note": "两种 TIC 来源不同源，数值可以相差很多，谁大谁小取决于数据本身，这里只回报两者的比值（ratio）。选择哪一条取决于用途：与仪器界面比对用 chromatogram，与谱图峰表一致用 spectra。"
   },
   "csvPath": "C:\\data\\output\\sample\\tic_chromatogram.csv",
   "conversion": {

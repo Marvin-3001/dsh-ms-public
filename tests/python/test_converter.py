@@ -36,6 +36,14 @@ class BuildFilterArgsTests(unittest.TestCase):
             ],
         )
 
+    def test_ms_level_defaults_to_every_level_and_can_be_narrowed(self) -> None:
+        # msconvert 的 msLevel 是 int_set，而 "1-" 是 ProteoWizard 自己用来表示
+        # 「所有水平」的写法（mzShift 的默认值就写作 (1-)），不是「只做 MS1」。
+        # 所以默认不限制任何水平，需要时再收窄。
+        self.assertIn("peakPicking vendor msLevel=1-", build_filter_args())
+        self.assertIn("peakPicking vendor msLevel=2", build_filter_args(ms_level="2"))
+        self.assertIn("peakPicking vendor msLevel=2-", build_filter_args(ms_level="2-"))
+
     def test_threshold_requires_an_explicit_orientation(self) -> None:
         args = build_filter_args(
             threshold_mode="absolute",
@@ -193,6 +201,16 @@ class ConvertFailureTests(unittest.TestCase):
 
         self.assertEqual(caught.exception.code, "NOT_A_D_DIRECTORY")
         self.assertIn("mzML", caught.exception.message)
+
+    def test_ms_level_reaches_the_msconvert_command(self) -> None:
+        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch("ms_reader.converter.subprocess.run", return_value=completed) as run:
+                with self.assertRaises(MsError):  # 没有产出文件，故必然报错
+                    convert_d_to_mzml(self.d_dir, self.root / "out", overwrite=True, ms_level="2")
+
+        self.assertIn("peakPicking vendor msLevel=2", run.call_args.args[0])
 
 
 class EnsureMzmlTests(unittest.TestCase):

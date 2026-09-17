@@ -238,7 +238,7 @@ class SpectrumAtTests(unittest.TestCase):
         if index == 0:
             return np.asarray([]), np.asarray([]), 1
         return (
-            np.array([100.0, 150.0, 200.0, 2100.0]),
+            np.array([120.0, 150.0, 200.0, 480.0]),
             np.array([10.0, 40.0, 5.0, 1.0]),
             1,
         )
@@ -252,7 +252,7 @@ class SpectrumAtTests(unittest.TestCase):
         self.assertEqual(summary["peakCount"], 4)
         self.assertAlmostEqual(summary["basePeakMz"], 150.0)
         self.assertAlmostEqual(summary["basePeakIntensity"], 40.0)
-        self.assertEqual([peak[0] for peak in summary["topPeaks"]], [150.0, 100.0])
+        self.assertEqual([peak[0] for peak in summary["topPeaks"]], [150.0, 120.0])
         self.assertAlmostEqual(summary["deltaRetentionTimeMin"], 0.0)
         self.assertEqual(summary["warnings"], [])
 
@@ -272,15 +272,20 @@ class SpectrumAtTests(unittest.TestCase):
         summary = spectrum_summary(raw)
 
         self.assertEqual(summary["peakCount"], 3)
-        self.assertAlmostEqual(summary["rawMzMax"], 2100.0)
+        self.assertAlmostEqual(summary["rawMzMax"], 480.0)
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=self._spectrum):
             filtered_out = spectrum_at(handle, 2.0, mode="nearest", mz_min=5000.0)
         filtered_summary = spectrum_summary(filtered_out)
 
         self.assertEqual(filtered_summary["peakCount"], 0)
-        self.assertAlmostEqual(filtered_summary["rawMzMin"], 100.0)
-        self.assertTrue(any("1500.0" in item or "2100.0000" in item for item in filtered_summary["warnings"]))
+        self.assertAlmostEqual(filtered_summary["rawMzMin"], 120.0)
+        # 警告必须报出**未经过滤**的真实范围，调用方才能据此改窗口；这里断言两个端点，
+        # 而不是像过去那样只接受任意一个数字。
+        self.assertTrue(
+            any("120.0000~480.0000" in item for item in filtered_summary["warnings"]),
+            filtered_summary["warnings"],
+        )
 
     def test_window_mode_merges_neighbouring_scans(self) -> None:
         handle = make_handle((1.0, 1.01, 1.02))

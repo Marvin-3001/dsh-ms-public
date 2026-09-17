@@ -4,7 +4,7 @@
 
 * **索引只建一次**：遍历一遍文件记录 (保留时间, 谱图 ID, ms level)。
   实测 1191 张谱只需 0.28 s，之后按 ID 直读一张约 1 ms。
-* **大数组不回传**：6000 个峰全量 JSON 约 62 KB，而只回传前 20 个峰不到 400 B。
+* **大数组不回传**：数千个峰全量写成 JSON 可达数十 KB，而只回传前 20 个峰不到 400 B。
   所以本模块只负责算，落盘交给 :mod:`ms_reader.export`。
 * **TIC 有两条来源**：mzML 自带的 TIC 色谱，和把每张谱的强度求和。
   实测两者数值可差数个数量级（vendor 的 TIC 与导出的峰表不同源），
@@ -323,7 +323,7 @@ def tic_curve(
 def compare_tic_sources(handle: MzmlHandle) -> dict[str, object]:
     """比较两种 TIC 来源，把差异如实报出来。
 
-    实测这个差异非常大（vendor TIC 与导出的峰表不同源），
+    实测两者可以相差很大（vendor TIC 与导出的峰表不同源，谁大谁小取决于数据），
     所以只要两条都能拿到就提示调用方，避免默默用了错的那条。
     """
 
@@ -356,9 +356,9 @@ def compare_tic_sources(handle: MzmlHandle) -> dict[str, object]:
             if lower > 0:
                 result["ratio"] = round(higher / lower, 2)
             result["note"] = (
-                "两种 TIC 来源的数值不同源（vendor TIC 通常远大于导出峰表之和），"
-                "选择哪一条取决于用途：与仪器界面比对用 chromatogram，"
-                "与谱图峰表一致用 spectra。"
+                "两种 TIC 来源不同源，数值可以相差很多，谁大谁小取决于数据本身，"
+                "这里只回报两者的比值（ratio）。选择哪一条取决于用途："
+                "与仪器界面比对用 chromatogram，与谱图峰表一致用 spectra。"
             )
     return result
 

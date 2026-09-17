@@ -7,7 +7,7 @@
  * worker's payload shape that the renderer does not expect fails here rather
  * than in a live session.
  *
- * Run with: node --test dsh-ms/tests/plugin.test.mjs
+ * Run with: node tests/plugin.test.mjs
  */
 
 import assert from 'node:assert/strict'
@@ -17,6 +17,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { apply, inject, name } from '../lib/index.js'
+import { buildTools } from '../lib/tools.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -214,4 +215,79 @@ test('a nonexistent configured interpreter fails at composition, not at first ca
     () => apply(ctx, { pythonPath: 'Z:/definitely/not/here/python.exe' }),
     /does not exist/,
   )
+})
+
+/**
+ * A bridge stub that records the arguments of every worker call.
+ * @returns {{calls: object[], probe: Function, convert: Function, tic: Function, spectrum: Function, scans: Function}}
+ *   the recorded calls and the five worker entry points.
+ */
+function recordingBridge() {
+  const calls = []
+  const record = (op) => (args) => {
+    calls.push({ op, args })
+    return Promise.resolve({})
+  }
+  return {
+    calls,
+    probe: record('probe'),
+    convert: record('convert'),
+    tic: record('tic'),
+    spectrum: record('spectrum'),
+    scans: record('scans'),
+  }
+}
+
+/**
+ * An execution identity as the harness hands it to a tool inside a session.
+ * @param {string|undefined} cwd - the calling session's workspace.
+ * @returns {object} a minimal ToolRunContext.
+ */
+function inSession(cwd) {
+  return { signal: undefined, agent: cwd === undefined ? undefined : { session: { header: { cwd } } } }
+}
+
+/** The workspace a conversion is expected to land in for the tests below. */
+const WORKSPACE = 'E:/work/project'
+
+test('converted output defaults to the calling session workspace, not the plugin', async () => {
+  const bridge = recordingBridge()
+  const tools = buildTools(bridge, undefined)
+  for (const tool of tools) {
+    const args = tool.name === 'ms_spectrum'
+      ? { source: 'C:/data/sample.d', retentionTimeMin: 0.1 }
+      : { source: 'C:/data/sample.d' }
+    await tool.execute(args, inSession(WORKSPACE))
+  }
+  assert.equal(bridge.calls.length, 5)
+  for (const call of bridge.calls) {
+    assert.equal(
+      call.args.outputDir,
+      join(WORKSPACE, 'output'),
+      `${call.op} must write into the session workspace`,
+    )
+  }
+})
+
+test('an explicit outputDir wins, and a relative one anchors to the workspace', async () => {
+  const bridge = recordingBridge()
+  const probe = buildTools(bridge, undefined).find((tool) => tool.name === 'ms_probe')
+  await probe.execute({ source: 'C:/data/sample.d', outputDir: 'D:/elsewhere' }, inSession(WORKSPACE))
+  await probe.execute({ source: 'C:/data/sample.d', outputDir: 'derived' }, inSession(WORKSPACE))
+  assert.equal(bridge.calls[0].args.outputDir, 'D:/elsewhere')
+  assert.equal(bridge.calls[1].args.outputDir, join(WORKSPACE, 'derived'))
+})
+
+test('a deployment-pinned outputDir outranks the session workspace', async () => {
+  const bridge = recordingBridge()
+  const probe = buildTools(bridge, 'P:/pinned').find((tool) => tool.name === 'ms_probe')
+  await probe.execute({ source: 'C:/data/sample.d' }, inSession(WORKSPACE))
+  assert.equal(bridge.calls[0].args.outputDir, 'P:/pinned')
+})
+
+test('outside a session no outputDir is sent, leaving the worker default in charge', async () => {
+  const bridge = recordingBridge()
+  const probe = buildTools(bridge, undefined).find((tool) => tool.name === 'ms_probe')
+  await probe.execute({ source: 'C:/data/sample.d' }, inSession(undefined))
+  assert.equal('outputDir' in bridge.calls[0].args, false)
 })

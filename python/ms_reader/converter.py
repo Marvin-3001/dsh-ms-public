@@ -103,7 +103,9 @@ def build_filter_args(
     :param threshold_mode: ``absolute``/``relative``；None 表示不做阈值过滤。
     :param threshold_value: 阈值大小，必须与 mode 同时给出。
     :param threshold_orientation: ``most-intense`` 或 ``least-intense``。
-    :param ms_level: 应用峰检测的 ms level 表达式。
+    :param ms_level: 应用峰检测的 ms level 表达式（msconvert 的 int_set）。
+        ``1-`` 表示所有水平，这也是 ProteoWizard 自己给这类参数用的默认写法；
+        ``2`` 只处理 MS2，``2-`` 处理 MS2 及以上。
     :returns: 交替出现的 ``--filter`` 与过滤器字符串。
     :raises MsError: 任一取值不在白名单内。
     """
@@ -228,6 +230,7 @@ def convert_d_to_mzml(
     threshold_mode: str | None = None,
     threshold_value: float | None = None,
     threshold_orientation: str = "most-intense",
+    ms_level: str = "1-",
     msconvert_path: str | Path | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     overwrite: bool = False,
@@ -240,6 +243,7 @@ def convert_d_to_mzml(
     :param threshold_mode: ``absolute``/``relative``，可选。
     :param threshold_value: 阈值，需与 mode 同时给出。
     :param threshold_orientation: 阈值方向，默认 ``most-intense``。
+    :param ms_level: 峰检测应用的 ms level 表达式，默认 ``1-``（所有水平）。
     :param msconvert_path: 显式指定 msconvert。
     :param timeout_s: 子进程超时（秒）。
     :param overwrite: 为 True 时忽略已存在的 mzML，重新转换。
@@ -294,6 +298,7 @@ def convert_d_to_mzml(
         threshold_mode=threshold_mode,
         threshold_value=threshold_value,
         threshold_orientation=threshold_orientation,
+        ms_level=ms_level,
     )
 
     command = [

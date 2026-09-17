@@ -62,6 +62,11 @@ def _add_convert_options(parser: argparse.ArgumentParser) -> None:
         default="most-intense",
     )
     parser.add_argument("--msconvert-path", default=None)
+    parser.add_argument(
+        "--ms-level",
+        default="1-",
+        help="峰检测应用的 ms level（msconvert 的 int_set；'1-' 表示所有水平）",
+    )
     parser.add_argument("--timeout-s", type=float, default=1800.0)
     parser.add_argument("--overwrite", action="store_true")
 
@@ -74,6 +79,7 @@ def _convert_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         "threshold_mode": args.threshold_mode,
         "threshold_value": args.threshold_value,
         "threshold_orientation": args.threshold_orientation,
+        "ms_level": args.ms_level,
         "msconvert_path": args.msconvert_path,
         "timeout_s": args.timeout_s,
     }
@@ -121,6 +127,12 @@ def build_parser() -> argparse.ArgumentParser:
     spectrum.add_argument("--min-intensity", type=float, default=None)
     spectrum.add_argument("--normalize", action="store_true")
     spectrum.add_argument("--top-n", type=int, default=20)
+    spectrum.add_argument(
+        "--max-inline-peaks",
+        type=int,
+        default=None,
+        help="峰数不超过该值时整张峰表内联返回；不填则用与工具 schema 一致的默认上限",
+    )
     spectrum.add_argument("--no-csv", action="store_true")
 
     scans = subparsers.add_parser("scans", help="枚举每个保留时间点")
@@ -165,6 +177,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             )
 
         if args.command == "spectrum":
+            inline = (
+                {}
+                if args.max_inline_peaks is None
+                else {"max_inline_peaks": args.max_inline_peaks}
+            )
             return service.spectrum(
                 args.source,
                 retention_time=args.rt,
@@ -179,6 +196,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 normalize=args.normalize,
                 top_n=args.top_n,
                 write_csv=not args.no_csv,
+                **inline,
                 **_convert_kwargs(args),
             )
 
