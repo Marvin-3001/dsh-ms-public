@@ -54,6 +54,9 @@ def _convert_options(args: dict[str, Any]) -> dict[str, Any]:
         or "most-intense",
         # msconvert 的 int_set；"1-" 是所有水平，也是 ProteoWizard 自己的默认写法。
         "ms_level": _optional(args, "msLevel", str) or "1-",
+        # Thermo 的 SIM/SRM 默认只写成色谱；这两个开关让它们变成谱图。
+        "sim_as_spectra": bool(args.get("simAsSpectra", False)),
+        "srm_as_spectra": bool(args.get("srmAsSpectra", False)),
         "msconvert_path": _optional(args, "msconvertPath", str),
         "timeout_s": float(_optional(args, "timeoutS", (int, float)) or 1800.0),
     }
@@ -69,17 +72,19 @@ def op_ping(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def op_probe(args: dict[str, Any]) -> dict[str, Any]:
-    """读元数据（``.d`` 不需要转换）。"""
+    """读元数据（厂商原始数据不需要先转换）。"""
 
     return _SERVICE.probe(
         _require(args, "source", str),
         output_dir=_optional(args, "outputDir", str),
         deep=bool(args.get("deep", True)),
+        msconvert_path=_optional(args, "msconvertPath", str),
+        timeout_s=_optional(args, "timeoutS", (int, float)),
     )
 
 
 def op_convert(args: dict[str, Any]) -> dict[str, Any]:
-    """``.d`` 转 mzML。"""
+    """厂商原始数据转 mzML。"""
 
     return _SERVICE.convert(
         _require(args, "source", str),

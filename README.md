@@ -1,7 +1,10 @@
 # dsh-ms
 
-Agilent `.d` 数据到 mzML 的转换、TIC 提取与按保留时间读取质谱，作为五个工具提供给
+厂商质谱原始数据到 mzML 的转换、TIC 提取与按保留时间读取质谱，作为五个工具提供给
 DeepSeek Harness。
+
+当前支持 **安捷伦 MassHunter `.d`** 与 **Thermo `.raw`**；输入格式按**内容**识别，
+不靠扩展名（Thermo 与 Waters 都用 `.raw`，而 Agilent 与 Bruker 都用 `.d`）。
 
 核心约定：**大数组一律落盘 CSV，只把摘要和文件路径回传给模型。** 一张质谱可能有数千个峰，
 序列化成 JSON 就是几十 KB，而前 20 个峰不到 400 B，所以完整峰表、TIC 曲线、扫描表都写文件，
@@ -11,11 +14,15 @@ DeepSeek Harness。
 
 | 工具 | 作用 |
 |---|---|
-| `ms_probe` | 不转换就读 `.d` 元数据：扫描数、RT 起止、时长、采集状态、机型、样品名；对 mzML 则给出谱图数、峰数统计与 apex。**建议第一步调用**，它返回的扫描数是后面转换核对结果的参照 |
-| `ms_convert` | 调用本机 msconvert 把 `.d` 转成带索引的 mzML，并用 `.d` 自带的扫描数核对结果；已有 mzML 默认复用 |
+| `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、峰数统计与 apex。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
+| `ms_convert` | 调用本机 msconvert 把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；已有 mzML 默认复用 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC，完整表格落盘 CSV |
+
+转换完整性的判据一律来自厂商自己，而不是我们转出来的 mzML：安捷伦读 `AcqData/MSTS.xml`
+的 `NumOfScans`；其他厂商用 ProteoWizard 自带的 `msaccess -x spectrum_table` 逐谱清单
+（逐谱带 `msLevel`，所以对含 MS2 的数据也是**总**谱数）。谱图数偏少会直接报错。
 
 ## 依赖
 
@@ -23,7 +30,8 @@ DeepSeek Harness。
 |---|---|---|
 | Node.js 22.19+ 或 24+ | 插件本体 | `package.json` 的 `engines` |
 | Python 3.11 + pymzML | 读 mzML | `numpy` 等由 pymzML 自行拉取 |
-| ProteoWizard（`msconvert`） | `.d` → mzML | 只有转换需要；读取已有 mzML 不需要 |
+| ProteoWizard（`msconvert`） | 厂商原始数据 → mzML | 只有转换需要；读取已有 mzML 不需要 |
+| ProteoWizard（`msaccess`） | 取厂商侧谱图基准 | 与 `msconvert` 同目录分发；取不到基准时转换仍会进行，但会明确报告"未校验" |
 
 ## 安装
 
@@ -99,12 +107,29 @@ python -m venv .venv
 传相对路径时按会话工作区解析。每个工具也都能接收 `outputDir` 参数临时改写。
 
 `msconvert` 相关的参数（`peakPicking`、`msLevel`、`thresholdMode`/`thresholdValue`/`thresholdOrientation`、
-`timeoutS`）是逐次调用的工具参数，不在这里配置。`msLevel` 用 msconvert 的 int_set 语法，
-默认 `1-` 表示所有水平；只做 MS2 时传 `2`。
+`simAsSpectra`、`srmAsSpectra`、`timeoutS`）是逐次调用的工具参数，不在这里配置。
+
+* `msLevel` 用 msconvert 的 int_set 语法，默认 `1-` 表示所有水平；只做 MS2 时传 `2`。
+* `peakPicking` 取 `vendor`（厂商 DLL 质心化，默认）或 `cwt`（ProteoWizard 自己的小波算法）。
+  msconvert 要求 `vendor` 必须是过滤器链的第一项，插件已经固定这个顺序；`true` 是旧写法，仅为兼容保留。
+* `simAsSpectra` / `srmAsSpectra` **只对 Thermo 有意义**：SIM 与 SRM/PRM 在 `.raw` 里是以
+  **色谱**形式存放的，不开这两个开关，转出来的 mzML 里**根本没有这些谱**（默认都是 false）。
+
+## 支持哪些输入
+
+| 输入 | 支持 | 识别依据 |
+|---|---|---|
+| 安捷伦 MassHunter `.d`（目录） | ✅ 转换 + 读取 | 目录内有 `AcqData/` |
+| Thermo `.raw`（单文件） | ✅ 转换 + 读取 | 文件头 `0x01A1` + UTF-16LE `Finnigan` |
+| mzML / mzML.gz | ✅ 直接读取 | 文件头是 XML 或 gzip 魔数 |
+| Bruker Compass `.d`、Sciex `.wiff`、Waters MassLynx `.raw`（目录） | ❌ 暂不支持 | 能认出是哪一家，并在报错里说明 |
+
+暂不支持的格式会报 `UNSUPPORTED_INPUT`，消息里带上"识别成了什么、依据是什么、当前支持什么"，
+而不是笼统的一句不支持。
 
 ## 使用
 
-工具调用（节选，`source` 可以是 `.d` 目录或已有 `.mzML`）：
+工具调用（节选，`source` 可以是厂商原始数据或已有 `.mzML`）：
 
 ```
 ms_probe     source=C:\data\sample.d
@@ -112,6 +137,10 @@ ms_convert   source=C:\data\sample.d
 ms_tic       source=C:\data\sample.d   sourceKind=spectra   topN=5
 ms_spectrum  source=C:\data\sample.d   retentionTimeMin=1.25   mode=apex   mzMin=100   mzMax=1000
 ms_scans     source=C:\data\sample.d   stride=10
+
+ms_probe     source=D:\thermo\01.raw
+ms_convert   source=D:\thermo\01.raw
+ms_spectrum  source=D:\thermo\01.raw   retentionTimeMin=6.74   mode=apex   mzMin=100   mzMax=600
 ```
 
 `mzMin`/`mzMax` 按你数据实际所在的区间给，插件对任何区间都没有预设。先跑 `ms_scans`
@@ -126,6 +155,9 @@ $env:PYTHONPATH = "$PWD\python"
 & .\.venv\Scripts\python.exe -m ms_reader tic      C:\data\sample.d --source-kind spectra --top-n 5
 & .\.venv\Scripts\python.exe -m ms_reader spectrum C:\data\sample.d --rt 1.25 --mode apex --mz-min 100 --mz-max 1000
 & .\.venv\Scripts\python.exe -m ms_reader scans    C:\data\sample.d --stride 10
+
+& .\.venv\Scripts\python.exe -m ms_reader probe    D:\thermo\01.raw
+& .\.venv\Scripts\python.exe -m ms_reader convert  D:\thermo\01.raw --sim-as-spectra --srm-as-spectra
 ```
 
 ## 输出布局
@@ -133,7 +165,7 @@ $env:PYTHONPATH = "$PWD\python"
 ```
 output/
 ├─ <上一级目录名>_<文件名>.mzML          # 转换产物
-├─ <同名>.mzML.source.json               # 来源指纹：路径、mtime、体积、过滤器、校验结论
+├─ <同名>.mzML.source.json               # 来源指纹：路径、mtime、体积、格式、过滤器、校验结论
 └─ <文件名>/                             # 该源数据的派生 CSV
    ├─ tic_chromatogram.csv | tic_spectra.csv
    ├─ spectrum_rt<保留时间>min.csv
@@ -142,6 +174,7 @@ output/
 
 同名冲突只在「同名的 mzML 旁边有 sidecar 且指向别的源数据」时才追加路径哈希；
 其余情况按同一样品的缓存处理，复用时做完整性校验，校验不通过会自动重转。
+sidecar 新鲜时直接采信它记录的校验结论，不再重跑厂商侧基准（Thermo 上一次要数秒）。
 
 ## 排错
 
@@ -153,8 +186,23 @@ output/
 警告里会带上该扫描点真实的 m/z 范围。筛空说明你给的窗口和这份数据实际的区间不重合
 （不同仪器、不同采集方法差别很大，插件不对任何区间做预设）。照警告里的真实范围改窗口即可。
 
-**谱图数与 `.d` 声明的扫描数不一致**
-谱图数偏少说明转换被截断，会直接报错而不是静默通过；偏多通常是计数口径差异，以警告给出。
+**谱图数与厂商侧不一致**
+偏少说明转换被截断，会直接报错而不是静默通过；偏多通常是计数口径差异，以警告给出。
+自动复用缓存前也会做同样的校验，不一致就重新转换，而不是把可疑的 mzML 交出去。
+
+**Thermo：SIM / SRM 的谱不见了**
+这是 Thermo 数据本身的组织方式：SIM 与 SRM/PRM 以**色谱**存放，不是谱。
+转换时加 `simAsSpectra=true` / `srmAsSpectra=true` 才会写成谱图。默认关闭是为了不改变
+其它数据的转换结果，所以含 SIM/SRM 的文件需要显式打开。
+
+**Thermo：retention time 的单位**
+`.raw` 与 `msaccess` 的 RT 是**秒**，mzML 里是**分钟**。`ms_probe` 对 Thermo 会同时给出
+`rtStartS`/`rtEndS` 与 `rtStartMin`/`rtEndMin`，避免误读；读取质谱用的 `retentionTimeMin`
+一律是分钟。
+
+**报「找不到 msaccess」**
+它和 `msconvert` 一起分发，正常情况下就在同一目录。若被单独删除，
+转换仍会继续，只是完整性校验会退化为"未校验"并在 `warnings` 里说明。
 
 **文件被占用或删不掉**
 pymzML 的 `Reader` 会先打开文件再解析，解析失败时容易漏掉句柄并把文件锁住。

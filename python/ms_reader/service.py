@@ -11,10 +11,16 @@ from pathlib import Path
 
 import numpy as np
 
-from .converter import convert_d_to_mzml, ensure_mzml, mzml_output_path
+from .converter import (
+    convert_to_mzml,
+    ensure_mzml,
+    expected_spectra,
+    mzml_output_path,
+)
 from .d_metadata import read_d_metadata
 from .errors import MsError
 from .export import write_scans_csv, write_spectrum_csv, write_tic_csv
+from .formats import detect_source_format, unsupported_message
 from .mzml_reader import (
     MzmlCache,
     compare_tic_sources,
@@ -24,6 +30,7 @@ from .mzml_reader import (
     summarize_mzml,
     tic_curve,
 )
+from .msaccess import read_run_summary
 from .paths import derived_dir, resolve_output_dir, safe_name
 
 # 一次性内联回传的峰数上限：超过这个数量必须落盘，避免撑爆上下文。
@@ -86,10 +93,13 @@ class MsService:
         *,
         output_dir: str | Path | None = None,
         deep: bool = True,
+        msconvert_path: str | Path | None = None,
+        timeout_s: float | None = None,
     ) -> dict[str, object]:
         """不转换就回答「这个文件里有什么」。
 
-        ``.d`` 走文件自带元数据（瞬时、零依赖）；
+        安捷伦 ``.d`` 走文件自带 XML（瞬时、零依赖）；Thermo ``.raw`` 走
+        ``msaccess run_summary``（要起子进程，但能拿到机型/序列号/MS1 数/RT 范围）；
         mzML 则打开并给出谱图数、RT 范围与峰数概况。
         """
 
@@ -103,13 +113,19 @@ class MsService:
             handle = self.cache.get(source_path)
             return summarize_mzml(handle, deep=deep)
 
-        if not source_path.is_dir():
+        source_format = detect_source_format(source_path)
+        if source_format.vendor == "agilent":
+            metadata = read_d_metadata(source_path)
+        elif source_format.vendor == "thermo":
+            metadata = self._thermo_metadata(
+                source_path, msconvert_path=msconvert_path, timeout_s=timeout_s
+            )
+        else:
             raise MsError(
                 "UNSUPPORTED_INPUT",
-                f"不支持的输入：{source_path}。请给安捷伦 .d 目录或 .mzML 文件。",
+                unsupported_message(source_path, source_format, action="读取"),
             )
 
-        metadata = read_d_metadata(source_path)
         cached_mzml = mzml_output_path(source_path, output_dir)
         metadata["cachedMzml"] = {
             "path": str(cached_mzml),
@@ -123,6 +139,50 @@ class MsService:
         metadata["outputDir"] = str(resolve_output_dir(output_dir))
         return metadata
 
+    def _thermo_metadata(
+        self,
+        source_path: Path,
+        *,
+        msconvert_path: str | Path | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, object]:
+        """Thermo ``.raw`` 的文件级元数据（来自 msaccess run_summary）。
+
+        注意 ``ms1Count`` 是 **MS1 谱数**：``run_summary`` 不报 MS2，
+        所以对 DDA 数据它不等于总谱数。总谱数由转换时的校验步骤
+        （``spectrum_table``）负责，这里不混为一谈。
+        """
+
+        options: dict[str, object] = {"msaccess_path": msconvert_path}
+        if timeout_s is not None:
+            options["timeout_s"] = timeout_s
+        summary = read_run_summary(source_path, **options)  # type: ignore[arg-type]
+
+        stat = source_path.stat()
+        warnings: list[str] = []
+        if summary.get("acquiredTime") is None:
+            warnings.append("厂商摘要里没有采集时间。")
+
+        return {
+            "kind": "thermo-raw",
+            "path": str(source_path.resolve()),
+            "name": source_path.name,
+            "vendor": summary.get("vendor"),
+            "model": summary.get("model"),
+            "serialNumber": summary.get("serialNumber"),
+            "acquiredTime": summary.get("acquiredTime"),
+            "ms1Count": summary.get("ms1Count"),
+            "ms1PointsMean": summary.get("ms1PointsMean"),
+            "ms1PointsMax": summary.get("ms1PointsMax"),
+            # msaccess 的 RT 是秒；两个单位都给出，避免调用方猜。
+            "rtStartS": summary.get("rtStartS"),
+            "rtEndS": summary.get("rtEndS"),
+            "rtStartMin": summary.get("rtStartMin"),
+            "rtEndMin": summary.get("rtEndMin"),
+            "sizeMb": round(stat.st_size / (1024 * 1024), 2),
+            "warnings": warnings,
+        }
+
     def convert(
         self,
         source: str | Path,
@@ -131,7 +191,7 @@ class MsService:
         overwrite: bool = False,
         **options: object,
     ) -> dict[str, object]:
-        """把 ``.d`` 转换成 mzML（输入已是 mzML 时直接回报）。"""
+        """把厂商原始数据转换成 mzML（输入已是 mzML 时直接回报）。"""
 
         source_path = Path(source).expanduser()
         if _is_mzml(source_path):
@@ -141,7 +201,7 @@ class MsService:
                 "message": "输入已经是 mzML，无需转换。",
             }
 
-        outcome = convert_d_to_mzml(
+        outcome = convert_to_mzml(
             source_path, output_dir, overwrite=overwrite, **options  # type: ignore[arg-type]
         )
         outcome["outputDir"] = str(resolve_output_dir(output_dir))

@@ -1,4 +1,7 @@
-"""把安捷伦 ``.d`` 原始数据转换成 mzML，并校验转换是否完整。
+"""把厂商原始数据转换成 mzML，并校验转换是否完整。
+
+当前支持两类输入：**安捷伦 ``.d`` 目录**与 **Thermo ``.raw`` 文件**。
+输入类型由 :mod:`ms_reader.formats` 按内容识别，不靠扩展名。
 
 这个模块只做三件事，但每件都做了防护：
 
@@ -7,8 +10,9 @@
    ``threshold absolute 500`` 会报 ``unknown ThresholdFilter orientation``，
    然后 **以退出码 0 静默不产出任何文件**——所以取值要挡在前面，
    运行后还要再确认文件真的存在。
-3. **校验结果**：转换后用 ``.d`` 自带的 ``MSTS.xml`` 扫描数核对 mzML 的谱图数，
-   不一致就明确报错，而不是让下游拿到一个被截断的文件。
+3. **校验结果**：用**厂商侧**的谱图数核对 mzML 的谱图数，不一致就明确报错，
+   而不是让下游拿到一个被截断的文件。安捷伦读 ``MSTS.xml``；
+   其他厂商用 ``msaccess spectrum_table``（见 :mod:`ms_reader.msaccess`）。
 """
 
 from __future__ import annotations
@@ -16,78 +20,31 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import time
 
 from .d_metadata import read_d_metadata
 from .errors import MsError
+from .formats import SourceFormat, detect_source_format, unsupported_message
+from .msaccess import read_spectrum_table
 from .paths import ensure_dir, resolve_output_dir, safe_name
+from .proteowizard import DEFAULT_TIMEOUT_S, find_msconvert
 from .pymzml_support import close_reader, open_reader
 
 # msconvert 过滤器的合法取值：越界的取值会导致静默失败，所以先校验。
-_PEAK_PICKING_CHOICES = ("vendor", "true")
+#
+# 本机 msconvert 的帮助明确写 PickerType 只能是 "cwt" 或 "vendor"；
+# "true" 是旧版的布尔式写法，保留它只为兼容既有调用，不推荐新用。
+_PEAK_PICKING_CHOICES = ("vendor", "cwt", "true")
 _THRESHOLD_MODES = ("absolute", "relative")
 _THRESHOLD_ORIENTATIONS = ("most-intense", "least-intense")
 
-DEFAULT_TIMEOUT_S = 1800.0
 
-
-def find_msconvert(explicit: str | Path | None = None) -> Path:
-    """定位 msconvert 可执行文件。
-
-    查找顺序：显式参数 → ``MSCONVERT_PATH`` 环境变量 → ``PATH`` →
-    Windows 上 ProteoWizard 的常见安装位置。
-
-    :param explicit: 调用方直接指定的路径。
-    :returns: 可执行文件的绝对路径。
-    :raises MsError: 找不到时。
-    """
-
-    candidates: list[Path] = []
-    # An explicit path or MSCONVERT_PATH is a deliberate choice: if it is wrong we
-    # say so instead of quietly converting with some other msconvert.
-    strict: list[Path] = []
-    if explicit:
-        strict.append(Path(explicit))
-    from_env = os.environ.get("MSCONVERT_PATH")
-    if from_env:
-        strict.append(Path(from_env))
-    for candidate in strict:
-        if not Path(candidate).is_file():
-            raise MsError(
-                "MSCONVERT_NOT_FOUND",
-                f"指定的 msconvert 不存在：{candidate}。",
-            )
-        return Path(candidate).resolve()
-
-    on_path = shutil.which("msconvert") or shutil.which("msconvert.exe")
-    if on_path:
-        candidates.append(Path(on_path))
-
-    # ProteoWizard 默认装在用户目录或 Program Files 下，且带版本号后缀。
-    search_roots = [
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Apps",
-        Path(os.environ.get("ProgramFiles", "C:/Program Files")),
-        Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")),
-    ]
-    for root in search_roots:
-        if not root.is_dir():
-            continue
-        for pattern in ("ProteoWizard*/msconvert.exe", "ProteoWizard*/msconvert"):
-            candidates.extend(sorted(root.glob(pattern)))
-
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return Path(candidate).resolve()
-
-    raise MsError(
-        "MSCONVERT_NOT_FOUND",
-        "找不到 msconvert。请安装 ProteoWizard，或把 msconvert 加入 PATH，"
-        "或用 MSCONVERT_PATH 环境变量指向它。",
-    )
+# find_msconvert 现在住在 ms_reader.proteowizard（msaccess 也要用它，
+# 放在那边可以避免两个模块互相 import）。这里继续导出这个名字，
+# 让既有调用方与 __init__ 不必改动。
+__all__ = ["DEFAULT_TIMEOUT_S", "find_msconvert"]
 
 
 def build_filter_args(
@@ -99,7 +56,9 @@ def build_filter_args(
 ) -> list[str]:
     """构造 ``--filter`` 参数列表。
 
-    :param peak_picking: ``vendor``（用仪器峰表）或 ``true``（对 profile 做峰检测）。
+    :param peak_picking: ``vendor`` 用厂商 DLL 的质心化（须置于过滤器链首位），
+        ``cwt`` 用 ProteoWizard 自己的小波算法（不依赖厂商 DLL）。
+        本机帮助写明 PickerType 只能是这两个；``true`` 是旧版布尔式写法，仅为兼容保留。
     :param threshold_mode: ``absolute``/``relative``；None 表示不做阈值过滤。
     :param threshold_value: 阈值大小，必须与 mode 同时给出。
     :param threshold_orientation: ``most-intense`` 或 ``least-intense``。
@@ -222,7 +181,7 @@ def _sidecar_is_fresh(sidecar: Path, source: Path) -> bool:
     return recorded.get("source", {}).get("mtime") == source.stat().st_mtime
 
 
-def convert_d_to_mzml(
+def convert_to_mzml(
     source: str | Path,
     output_dir: str | Path | None = None,
     *,
@@ -231,35 +190,38 @@ def convert_d_to_mzml(
     threshold_value: float | None = None,
     threshold_orientation: str = "most-intense",
     ms_level: str = "1-",
+    sim_as_spectra: bool = False,
+    srm_as_spectra: bool = False,
     msconvert_path: str | Path | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     overwrite: bool = False,
 ) -> dict[str, object]:
-    """把 ``.d`` 转换成 mzML，并校验结果。
+    """把厂商原始数据转换成 mzML，并校验结果。
 
-    :param source: ``.d`` 目录。
+    :param source: 安捷伦 ``.d`` 目录或 Thermo ``.raw`` 文件。
     :param output_dir: 输出目录；None 表示 ``<cwd>/output``。
-    :param peak_picking: ``vendor`` 或 ``true``。
+    :param peak_picking: ``vendor``（厂商 DLL 质心化）或 ``cwt``（ProteoWizard 小波算法）。
     :param threshold_mode: ``absolute``/``relative``，可选。
     :param threshold_value: 阈值，需与 mode 同时给出。
     :param threshold_orientation: 阈值方向，默认 ``most-intense``。
     :param ms_level: 峰检测应用的 ms level 表达式，默认 ``1-``（所有水平）。
+    :param sim_as_spectra: 把 SIM（选择离子监测）写成谱图而不是色谱。
+        Thermo 的 SIM 数据默认只以色谱存在，不开这个开关就**没有这些谱**。
+    :param srm_as_spectra: 同上，针对 SRM/PRM。
     :param msconvert_path: 显式指定 msconvert。
     :param timeout_s: 子进程超时（秒）。
     :param overwrite: 为 True 时忽略已存在的 mzML，重新转换。
     :returns: 含输出路径、耗时、校验结论的字典。
-    :raises MsError: 输入不合法、找不到 msconvert、转换失败或结果不完整。
+    :raises MsError: 输入不合法或不受支持、找不到 msconvert、转换失败、结果不完整。
     """
 
     source_path = Path(source).expanduser()
     if not source_path.exists():
         raise MsError("PATH_NOT_FOUND", f"找不到输入路径：{source_path}")
-    if not source_path.is_dir():
-        raise MsError(
-            "NOT_A_D_DIRECTORY",
-            f"{source_path} 不是目录；.d 原始数据应为文件夹。"
-            "如果已经是 mzML，请直接把它当输入，不必转换。",
-        )
+
+    source_format = detect_source_format(source_path)
+    if not source_format.convertible:
+        raise MsError("UNSUPPORTED_INPUT", unsupported_message(source_path, source_format))
 
     executable = find_msconvert(msconvert_path)
     output_path = mzml_output_path(source_path, output_dir)
@@ -267,17 +229,40 @@ def convert_d_to_mzml(
     reuse_blocker: str | None = None
     if output_path.exists() and not overwrite:
         sidecar = _sidecar_path(output_path)
-        if _sidecar_matches(sidecar, source_path) and not _sidecar_is_fresh(
-            sidecar, source_path
-        ):
-            reuse_blocker = "源数据在该 mzML 生成之后被修改过"
+        if _sidecar_matches(sidecar, source_path):
+            if not _sidecar_is_fresh(sidecar, source_path):
+                reuse_blocker = "源数据在该 mzML 生成之后被修改过"
+            else:
+                # sidecar 新鲜：直接采信它记录的校验结论。这样一次缓存命中
+                # 不必再去跑厂商侧基准（Thermo 上 spectrum_table 要数秒）。
+                recorded = _read_sidecar(sidecar)
+                return {
+                    "status": "reused",
+                    "mzmlPath": str(output_path),
+                    "sizeMb": round(output_path.stat().st_size / (1024 * 1024), 2),
+                    "elapsedS": 0.0,
+                    "msconvertPath": str(executable),
+                    "filters": [],
+                    "message": "已存在同名 mzML，直接复用；需要重转请传 overwrite=true。",
+                    "verification": recorded.get("verification")
+                    or {"checked": False, "reason": "sidecar 里没有校验结论。"},
+                    "warnings": [],
+                }
         else:
-            check = _verify_against_source(source_path, output_path, strict=False)
+            # 没有 sidecar、或 sidecar 属于别的源数据：先校验再决定能否复用。
+            check = _verify_against_source(
+                source_path,
+                output_path,
+                source_format,
+                strict=False,
+                msconvert_path=msconvert_path,
+                timeout_s=timeout_s,
+            )
             verification = check.get("verification", {})
             if isinstance(verification, dict) and verification.get("matches") is False:
                 reuse_blocker = (
                     "缓存 mzML 的谱图数"
-                    f"（{verification.get('actualScans')}）与 .d 声明的"
+                    f"（{verification.get('actualScans')}）与厂商侧的"
                     f"（{verification.get('expectedScans')}）不一致"
                 )
             else:
@@ -301,6 +286,14 @@ def convert_d_to_mzml(
         ms_level=ms_level,
     )
 
+    # 这两个是 msconvert 的**顶层开关**而不是 --filter 项：
+    # Thermo 的 SIM/SRM 数据默认只写成色谱，不开就真的没有谱。
+    conversion_flags: list[str] = []
+    if sim_as_spectra:
+        conversion_flags.append("--simAsSpectra")
+    if srm_as_spectra:
+        conversion_flags.append("--srmAsSpectra")
+
     command = [
         str(executable),
         str(source_path),
@@ -309,6 +302,7 @@ def convert_d_to_mzml(
         "--outfile",
         output_path.name,
         "--mzML",
+        *conversion_flags,
         *filter_args,
         "--64",
         "-z",
@@ -354,12 +348,26 @@ def convert_d_to_mzml(
         "sizeMb": round(output_path.stat().st_size / (1024 * 1024), 2),
         "elapsedS": round(elapsed, 2),
         "msconvertPath": str(executable),
+        "sourceFormat": {
+            "vendor": source_format.vendor,
+            "label": source_format.label,
+            "layout": source_format.layout,
+        },
         "filters": filter_args,
+        "conversionFlags": conversion_flags,
         "command": command,
         "logTail": log_tail,
     }
 
-    result.update(_verify_against_source(source_path, output_path))
+    result.update(
+        _verify_against_source(
+            source_path,
+            output_path,
+            source_format,
+            msconvert_path=msconvert_path,
+            timeout_s=timeout_s,
+        )
+    )
     if reuse_blocker is not None:
         existing = result.get("warnings")
         note = f"未复用已有 mzML，已重新转换：{reuse_blocker}。"
@@ -379,43 +387,48 @@ def _log_tail(stdout: str | None, stderr: str | None, lines: int = 15) -> str:
 
 
 def _verify_against_source(
-    source: Path, output_path: Path, *, strict: bool = True
+    source: Path,
+    output_path: Path,
+    source_format: SourceFormat,
+    *,
+    strict: bool = True,
+    msconvert_path: str | Path | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> dict[str, object]:
-    """用 ``.d`` 自带元数据核对转换结果。
+    """用厂商侧的谱图数核对转换结果。
 
-    :param strict: True 时，谱图数**少于**声明值按「转换被截断」直接报错；
-        多于声明值只告警（不同 msconvert 版本对扫描与谱图的计数口径可能不同）。
+    :param source_format: 已识别的输入格式，决定去哪个厂商侧取基准。
+    :param strict: True 时，谱图数**少于**厂商侧基准按「转换被截断」直接报错；
+        多于基准只告警（不同工具对扫描与谱图的计数口径可能不同）。
         False 时一律只告警，用于判断缓存是否还能用。
     :returns: 含 ``verification`` 与 ``warnings`` 的字段。
     """
 
-    warnings: list[str] = []
-    try:
-        metadata = read_d_metadata(source)
-    except MsError as error:
-        return {
-            "verification": {"checked": False, "reason": error.message},
-            "warnings": [f"无法读取 .d 元数据，跳过完整性校验：{error.message}"],
-        }
-
-    expected_scans = metadata.get("scans")
+    baseline = expected_spectra(
+        source, source_format, msconvert_path=msconvert_path, timeout_s=timeout_s
+    )
+    warnings = [str(item) for item in baseline.get("warnings") or []]
+    expected_scans = baseline.get("expectedScans")
     actual_scans = count_spectra(output_path)
+
     verification: dict[str, object] = {
         "checked": expected_scans is not None,
         "expectedScans": expected_scans,
         "actualScans": actual_scans,
         "matches": None,
+        "baselineSource": baseline.get("source"),
+        "byMsLevel": baseline.get("byMsLevel"),
     }
 
     if expected_scans is None:
-        warnings.append("源文件未提供扫描数，无法核对转换是否完整。")
+        warnings.append("厂商侧没有提供可用的谱图数，无法核对转换是否完整。")
     elif actual_scans is None:
         warnings.append("无法读取 mzML 的谱图数，未做完整性校验。")
     else:
         verification["matches"] = expected_scans == actual_scans
         if actual_scans < expected_scans:
             message = (
-                f"谱图数不一致：.d 声明 {expected_scans} 次扫描，"
+                f"谱图数不一致：厂商侧为 {expected_scans}，"
                 f"mzML 里只有 {actual_scans} 张谱图，转换被截断了。"
             )
             if strict:
@@ -423,18 +436,89 @@ def _verify_against_source(
             warnings.append(message)
         elif actual_scans > expected_scans:
             warnings.append(
-                f"mzML 的谱图数（{actual_scans}）多于 .d 声明的扫描数"
-                f"（{expected_scans}）；通常是计数口径不同，请留意。"
+                f"mzML 的谱图数（{actual_scans}）多于厂商侧的 {expected_scans}；"
+                "通常是计数口径不同，请留意。"
             )
 
-    rt_start = metadata.get("rtStartMin")
-    rt_end = metadata.get("rtEndMin")
+    rt_start = baseline.get("rtStartMin")
+    rt_end = baseline.get("rtEndMin")
     if rt_start is not None and rt_end is not None:
         verification["sourceRtRangeMin"] = [rt_start, rt_end]
-    if metadata.get("warnings"):
-        warnings.extend(str(item) for item in metadata["warnings"])  # type: ignore[index]
 
     return {"verification": verification, "warnings": warnings}
+
+
+def expected_spectra(
+    source: str | Path,
+    source_format: SourceFormat | None = None,
+    *,
+    msconvert_path: str | Path | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> dict[str, object]:
+    """取**厂商侧**的谱图数基准，供 :func:`_verify_against_source` 与 probe 使用。
+
+    基线的来源必须是厂商自己，而不是我们转出来的 mzML：
+
+    * 安捷伦：``AcqData/MSTS.xml`` 的 ``NumOfScans``——瞬时、不起子进程。
+    * 其他厂商：``msaccess -x spectrum_table`` 的逐谱清单——厂商无关，
+      而且逐谱带 ``msLevel``，对含 MS2 的 DDA 数据也是**总**谱数
+      （``run_summary`` 只报 MS1 数，会低估）。
+
+    :returns: ``{expectedScans, source, rtStartMin, rtEndMin, byMsLevel, warnings}``；
+        取不到基准时 ``expectedScans`` 为 None——**不猜数**。
+    """
+
+    path = Path(source).expanduser()
+    if source_format is None:
+        source_format = detect_source_format(path)
+
+    if source_format.vendor == "agilent":
+        try:
+            metadata = read_d_metadata(path)
+        except MsError as error:
+            return {
+                "expectedScans": None,
+                "source": "MSTS.xml",
+                "warnings": [f"无法读取 .d 元数据：{error.message}"],
+            }
+        return {
+            "expectedScans": metadata.get("scans"),
+            "source": "MSTS.xml (NumOfScans)",
+            "rtStartMin": metadata.get("rtStartMin"),
+            "rtEndMin": metadata.get("rtEndMin"),
+            "byMsLevel": None,
+            "warnings": [str(item) for item in metadata.get("warnings") or []],
+        }
+
+    try:
+        table = read_spectrum_table(
+            path, msaccess_path=msconvert_path, timeout_s=timeout_s
+        )
+    except MsError as error:
+        return {
+            "expectedScans": None,
+            "source": "msaccess spectrum_table",
+            "warnings": [f"无法取得厂商侧谱图基准：{error.message}"],
+        }
+
+    return {
+        "expectedScans": table.get("spectrumCount"),
+        "source": "msaccess spectrum_table",
+        "rtStartMin": table.get("rtStartMin"),
+        "rtEndMin": table.get("rtEndMin"),
+        "byMsLevel": table.get("byMsLevel"),
+        "warnings": [],
+    }
+
+
+def _read_sidecar(sidecar: Path) -> dict[str, object]:
+    """读 sidecar；坏了就当作空。"""
+
+    try:
+        payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def count_spectra(mzml_path: str | Path) -> int | None:
@@ -468,8 +552,10 @@ def _write_sidecar(
         "generatedAt": datetime.now(timezone.utc).astimezone().isoformat(
             timespec="seconds"
         ),
+        "sourceFormat": result.get("sourceFormat"),
         "msconvertPath": result.get("msconvertPath"),
         "filters": result.get("filters"),
+        "conversionFlags": result.get("conversionFlags"),
         "verification": result.get("verification"),
         "mzml": {
             "path": str(output_path),
@@ -490,18 +576,21 @@ def ensure_mzml(
     output_dir: str | Path | None = None,
     **convert_options: object,
 ) -> dict[str, object]:
-    """统一入口：给 ``.d`` 就转换，给 mzML 就直接用。
+    """统一入口：厂商原始数据就转换，mzML 就直接用。
 
-    :param source: ``.d`` 目录或 mzML 文件。
+    :param source: 安捷伦 ``.d`` 目录、Thermo ``.raw`` 文件，或 mzML 文件。
     :param output_dir: 转换输出目录。
-    :param convert_options: 透传给 :func:`convert_d_to_mzml`。
-    :returns: 与 :func:`convert_d_to_mzml` 同构的结果字典；
+    :param convert_options: 透传给 :func:`convert_to_mzml`。
+    :returns: 与 :func:`convert_to_mzml` 同构的结果字典；
         输入本来就是 mzML 时 ``status`` 为 ``"input-is-mzml"``。
+    :raises MsError: 路径不存在，或格式可识别但当前不支持转换。
     """
 
     source_path = Path(source).expanduser()
     suffix = source_path.suffix.lower()
 
+    # mzML 按扩展名直接放行：内容是否真的是 mzML 由读取层在打开时判定，
+    # 那里能给出比这里更准确的诊断（NOT_MZML 会带上文件头片段）。
     if suffix in (".mzml", ".mzml.gz"):
         if not source_path.is_file():
             raise MsError("PATH_NOT_FOUND", f"找不到 mzML 文件：{source_path}")
@@ -514,10 +603,15 @@ def ensure_mzml(
             "warnings": [],
         }
 
-    if suffix != ".d" and not source_path.is_dir():
-        raise MsError(
-            "UNSUPPORTED_INPUT",
-            f"不支持的输入：{source_path}。请给安捷伦 .d 目录或 .mzML 文件。",
-        )
+    if not source_path.exists():
+        raise MsError("PATH_NOT_FOUND", f"找不到输入路径：{source_path}")
 
-    return convert_d_to_mzml(source_path, output_dir, **convert_options)  # type: ignore[arg-type]
+    source_format = detect_source_format(source_path)
+    if not source_format.convertible:
+        raise MsError("UNSUPPORTED_INPUT", unsupported_message(source_path, source_format))
+
+    return convert_to_mzml(source_path, output_dir, **convert_options)  # type: ignore[arg-type]
+
+
+# 旧名字保留为别名：它原先只能处理 .d，现在实际支持的不止 .d。
+convert_d_to_mzml = convert_to_mzml

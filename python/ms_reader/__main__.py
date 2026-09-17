@@ -53,7 +53,12 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
 def _add_convert_options(parser: argparse.ArgumentParser) -> None:
     """加上转换相关参数。"""
 
-    parser.add_argument("--peak-picking", choices=("vendor", "true"), default="vendor")
+    parser.add_argument(
+        "--peak-picking",
+        choices=("vendor", "cwt", "true"),
+        default="vendor",
+        help="vendor=厂商 DLL 质心化；cwt=ProteoWizard 小波算法；true 是旧版写法",
+    )
     parser.add_argument("--threshold-mode", choices=("absolute", "relative"), default=None)
     parser.add_argument("--threshold-value", type=float, default=None)
     parser.add_argument(
@@ -66,6 +71,16 @@ def _add_convert_options(parser: argparse.ArgumentParser) -> None:
         "--ms-level",
         default="1-",
         help="峰检测应用的 ms level（msconvert 的 int_set；'1-' 表示所有水平）",
+    )
+    parser.add_argument(
+        "--sim-as-spectra",
+        action="store_true",
+        help="把 SIM 写成谱图而不是色谱（Thermo 的 SIM 默认只存在色谱里）",
+    )
+    parser.add_argument(
+        "--srm-as-spectra",
+        action="store_true",
+        help="把 SRM/PRM 写成谱图而不是色谱",
     )
     parser.add_argument("--timeout-s", type=float, default=1800.0)
     parser.add_argument("--overwrite", action="store_true")
@@ -80,6 +95,8 @@ def _convert_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         "threshold_value": args.threshold_value,
         "threshold_orientation": args.threshold_orientation,
         "ms_level": args.ms_level,
+        "sim_as_spectra": args.sim_as_spectra,
+        "srm_as_spectra": args.srm_as_spectra,
         "msconvert_path": args.msconvert_path,
         "timeout_s": args.timeout_s,
     }
@@ -90,15 +107,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="ms_reader",
-        description="安捷伦 .d -> mzML 转换，以及 TIC 与任意保留时间质谱的读取。",
+        description=(
+            "厂商原始数据（安捷伦 .d / Thermo .raw）-> mzML 转换，"
+            "以及 TIC 与任意保留时间质谱的读取。"
+        ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     probe = subparsers.add_parser("probe", help="读元数据，不转换")
     _add_common(probe)
     probe.add_argument("--shallow", action="store_true", help="mzML 只做浅层概况")
+    probe.add_argument("--msconvert-path", default=None)
 
-    convert = subparsers.add_parser("convert", help=".d 转 mzML")
+    convert = subparsers.add_parser("convert", help="厂商原始数据转 mzML")
     _add_common(convert)
     _add_convert_options(convert)
 
@@ -153,7 +174,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     service = MsService()
     try:
         if args.command == "probe":
-            return service.probe(args.source, output_dir=args.output_dir, deep=not args.shallow)
+            return service.probe(
+                args.source,
+                output_dir=args.output_dir,
+                deep=not args.shallow,
+                msconvert_path=args.msconvert_path,
+            )
 
         if args.command == "convert":
             return service.convert(

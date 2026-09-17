@@ -1,0 +1,24 @@
+{
+  "kind": "thermo-raw",
+  "path": "C:\\data\\test data\\01.raw",
+  "name": "01.raw",
+  "vendor": "Thermo Fisher Scientific",
+  "model": "Test Orbitrap",
+  "serialNumber": "SN0000000",
+  "acquiredTime": "2000-01-01T00:00:00Z",
+  "ms1Count": 42,
+  "ms1PointsMean": 1234.0,
+  "ms1PointsMax": 5678.0,
+  "rtStartS": 0.0,
+  "rtEndS": 90.0,
+  "rtStartMin": 0.0,
+  "rtEndMin": 1.5,
+  "sizeMb": 12.5,
+  "warnings": [],
+  "cachedMzml": {
+    "path": "C:\\data\\dsh-ms\\output\\test data_01.mzML",
+    "exists": true,
+    "sizeMb": 3.2
+  },
+  "outputDir": "C:\\data\\dsh-ms\\output"
+}

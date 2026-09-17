@@ -15,6 +15,7 @@ from _fixtures import make_fake_d
 from ms_reader.converter import (
     build_filter_args,
     convert_d_to_mzml,
+    convert_to_mzml,
     ensure_mzml,
     find_msconvert,
     mzml_output_path,
@@ -199,7 +200,9 @@ class ConvertFailureTests(unittest.TestCase):
         with self.assertRaises(MsError) as caught:
             convert_d_to_mzml(plain, self.root / "out")
 
-        self.assertEqual(caught.exception.code, "NOT_A_D_DIRECTORY")
+        self.assertEqual(caught.exception.code, "UNSUPPORTED_INPUT")
+        # 消息要说清「.d 是目录」这件事，并给出 mzML 这条路。
+        self.assertIn("目录", caught.exception.message)
         self.assertIn("mzML", caught.exception.message)
 
     def test_ms_level_reaches_the_msconvert_command(self) -> None:
@@ -211,6 +214,120 @@ class ConvertFailureTests(unittest.TestCase):
                     convert_d_to_mzml(self.d_dir, self.root / "out", overwrite=True, ms_level="2")
 
         self.assertIn("peakPicking vendor msLevel=2", run.call_args.args[0])
+
+
+class ThermoConversionTests(unittest.TestCase):
+    """Thermo ``.raw`` 的识别、命令行与厂商侧校验。
+
+    用带 Thermo 文件头的合成文件驱动，所以不依赖真实厂商数据。
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.raw = self.root / "sample.raw"
+        self.raw.write_bytes(b"\x01\xa1" + "Finnigan".encode("utf-16-le") + b"\x00" * 128)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _fake_msconvert(command, **_kwargs):
+        """假装转换成功并写出产物，让完整性校验有文件可看。"""
+
+        out_dir = Path(command[command.index("-o") + 1])
+        name = command[command.index("--outfile") + 1]
+        (out_dir / name).write_bytes(b'<?xml version="1.0"?><indexedmzML/>')
+        return subprocess.CompletedProcess(command, 0, stdout="done", stderr="")
+
+    def _convert(self, *, actual_scans: int, expected: int = 42, **options):
+        """跑一次转换，把厂商侧基准与 mzML 谱数都替换成可控值。"""
+
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch("ms_reader.converter.subprocess.run", side_effect=self._fake_msconvert):
+                with patch(
+                    "ms_reader.converter.read_spectrum_table",
+                    return_value={"spectrumCount": expected, "byMsLevel": {"1": expected}},
+                ) as table:
+                    with patch("ms_reader.converter.count_spectra", return_value=actual_scans):
+                        result = convert_to_mzml(
+                            self.raw, self.root / "out", overwrite=True, **options
+                        )
+        return result, table
+
+    def test_the_vendor_spectrum_table_is_the_baseline(self) -> None:
+        result, table = self._convert(actual_scans=42)
+
+        table.assert_called_once()
+        self.assertEqual(result["sourceFormat"]["vendor"], "thermo")
+        self.assertEqual(result["verification"]["baselineSource"], "msaccess spectrum_table")
+        self.assertEqual(result["verification"]["byMsLevel"], {"1": 42})
+        self.assertTrue(result["verification"]["matches"])
+        self.assertEqual(result["warnings"], [])
+
+    def test_a_truncated_thermo_conversion_is_an_error(self) -> None:
+        with self.assertRaises(MsError) as caught:
+            self._convert(actual_scans=41)
+
+        self.assertEqual(caught.exception.code, "INCOMPLETE_CONVERSION")
+        self.assertIn("厂商侧", caught.exception.message)
+
+    def test_more_spectra_than_the_baseline_is_only_a_warning(self) -> None:
+        # 计数口径不同（例如基线只数了某个水平）不该让转换直接失败。
+        result, _ = self._convert(actual_scans=43)
+
+        self.assertFalse(result["verification"]["matches"])
+        self.assertTrue(any("多于厂商侧" in item for item in result["warnings"]))
+
+    def test_sim_and_srm_flags_reach_the_command(self) -> None:
+        result, _ = self._convert(
+            actual_scans=42, sim_as_spectra=True, srm_as_spectra=True
+        )
+
+        self.assertIn("--simAsSpectra", result["command"])
+        self.assertIn("--srmAsSpectra", result["command"])
+        self.assertEqual(
+            result["conversionFlags"], ["--simAsSpectra", "--srmAsSpectra"]
+        )
+
+    def test_the_spectra_flags_are_absent_by_default(self) -> None:
+        result, _ = self._convert(actual_scans=42)
+
+        self.assertNotIn("--simAsSpectra", result["command"])
+        self.assertNotIn("--srmAsSpectra", result["command"])
+        self.assertEqual(result["conversionFlags"], [])
+
+    def test_a_bruker_directory_is_rejected_by_name(self) -> None:
+        bruker = self.root / "bruker.d"
+        bruker.mkdir()
+        (bruker / "analysis.baf").write_bytes(b"x")
+
+        with self.assertRaises(MsError) as caught:
+            ensure_mzml(bruker, self.root / "out")
+
+        self.assertEqual(caught.exception.code, "UNSUPPORTED_INPUT")
+        self.assertIn("Bruker", caught.exception.message)
+        self.assertIn("当前支持", caught.exception.message)
+
+
+class FilterOrderTests(unittest.TestCase):
+    def test_cwt_picker_is_accepted(self) -> None:
+        args = build_filter_args(peak_picking="cwt")
+
+        self.assertIn("peakPicking cwt msLevel=1-", args)
+
+    def test_peak_picking_stays_first_even_with_a_threshold(self) -> None:
+        # 本机 msconvert 帮助：用 vendor 质心化时 peakPicking 必须是过滤器链的
+        # 第一项，否则会静默退化成别的算法。
+        args = build_filter_args(threshold_mode="absolute", threshold_value=500)
+        filters = [
+            args[index + 1]
+            for index, token in enumerate(args)
+            if token == "--filter"
+        ]
+
+        self.assertTrue(filters[0].startswith("peakPicking"), filters)
+        self.assertTrue(filters[1].startswith("threshold"), filters)
 
 
 class EnsureMzmlTests(unittest.TestCase):

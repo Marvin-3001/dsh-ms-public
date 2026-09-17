@@ -98,12 +98,22 @@ test('constrained parameters carry enums so the model cannot invent values', () 
   const byName = new Map(tools.map((tool) => [tool.name, tool]))
   const properties = (toolName) => byName.get(toolName).parameters.properties
   assert.deepEqual(properties('ms_spectrum').mode.enum, ['nearest', 'apex', 'window'])
-  assert.deepEqual(properties('ms_convert').peakPicking.enum, ['vendor', 'true'])
+  assert.deepEqual(properties('ms_convert').peakPicking.enum, ['vendor', 'cwt', 'true'])
   assert.deepEqual(
     properties('ms_convert').thresholdOrientation.enum,
     ['most-intense', 'least-intense'],
   )
   assert.deepEqual(properties('ms_tic').sourceKind.enum, ['chromatogram', 'spectra'])
+})
+
+test('Thermo-only conversion switches are exposed on the converting tools', () => {
+  const { tools } = registerPlugin()
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  for (const toolName of ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans']) {
+    const properties = byName.get(toolName).parameters.properties
+    assert.equal(properties.simAsSpectra.type, 'boolean', `${toolName} needs simAsSpectra`)
+    assert.equal(properties.srmAsSpectra.type, 'boolean', `${toolName} needs srmAsSpectra`)
+  }
 })
 
 test('every tool that can convert exposes the same conversion knobs', () => {
@@ -125,6 +135,20 @@ test('render turns the real probe payload into readable text', () => {
   assert.equal(blocks[0].type, 'text')
   assert.match(blocks[0].text, /sample\.d: 87 scans/)
   assert.match(blocks[0].text, /"acqStatus": "complete"/)
+})
+
+test('render summarizes a Thermo raw probe without confusing the two kinds', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const value = fixture('probe_thermo')
+  const blocks = tool.output.render({ source: '01.raw' }, value)
+
+  assert.match(blocks[0].text, /Test Orbitrap/)
+  assert.match(blocks[0].text, /42 MS1 spectra/)
+  assert.match(blocks[0].text, /SN0000000/)
+  // Thermo 的字段名与安捷伦不同，渲染不应退化成 "undefined"。
+  assert.doesNotMatch(blocks[0].text, /undefined/)
+  assert.ok(blocks[0].text.length < 7000, 'rendered Thermo probe must stay bounded')
 })
 
 test('render reports the conversion verification outcome', () => {
