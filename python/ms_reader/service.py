@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +41,37 @@ from .paths import derived_dir, resolve_output_dir, safe_name
 # 是"声称 200、实际按别的数走"的错位。
 DEFAULT_TOP_N = 20
 MAX_INLINE_PEAKS = 200
+
+
+def _canonical(value: object) -> object:
+    """把查询参数规范成可稳定比较的形式。
+
+    ``mz_min=100`` 与 ``mz_min=100.0``（JSON 数字解析成 int 还是 float）必须得到
+    同一个签名，否则"同一个查询"会因为调用方写整数还是小数而落到两个文件。
+    """
+
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if math.isnan(number):
+            return "nan"
+        if math.isinf(number):
+            return "inf" if number > 0 else "-inf"
+        return int(number) if number.is_integer() else number
+    return value
+
+
+def _query_digest(payload: dict[str, object]) -> str:
+    """查询签名的短摘要：内容不同的查询必然得到不同的文件名。
+
+    只覆盖**决定 CSV 内容**的参数。``top_n`` / ``max_inline_peaks`` / ``write_csv``
+    只影响回传给模型的那份摘要，不进签名。
+    """
+
+    canonical = {key: _canonical(value) for key, value in payload.items()}
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:8]
 
 
 def _is_mzml(path: Path) -> bool:
@@ -264,7 +298,12 @@ class MsService:
             ]
 
         if write_csv:
-            target = derived_dir(output_dir, handle.path) / f"tic_{source_kind}.csv"
+            signature = _query_digest(
+                {"sourceKind": source_kind, "mzMin": mz_min, "mzMax": mz_max}
+            )
+            target = (
+                derived_dir(output_dir, handle.path) / f"tic_{source_kind}_{signature}.csv"
+            )
             result["csvPath"] = write_tic_csv(target, retention_time, intensity)
 
         if conversion.get("status") not in (None, "input-is-mzml"):
@@ -331,8 +370,25 @@ class MsService:
         assert isinstance(intensity_values, np.ndarray)
 
         if write_csv:
-            label = safe_name(f"rt{float(retention_time):.4f}min")
-            target = derived_dir(output_dir, handle.path) / f"spectrum_{label}.csv"
+            # 用**原始请求的 RT** 而不是下面那个 4 位小数的标签：rt=1.25001 与
+            # 1.25002 的标签相同，但选到的扫描可能不同，签名必须区分它们。
+            signature = _query_digest(
+                {
+                    "retentionTimeMin": float(retention_time),
+                    "mode": mode,
+                    "windowMin": window_min,
+                    "merge": merge,
+                    "mergeTolerance": merge_tolerance,
+                    "mzMin": mz_min,
+                    "mzMax": mz_max,
+                    "minIntensity": min_intensity,
+                    "normalize": normalize,
+                }
+            )
+            label = safe_name(f"rt{float(retention_time):.4f}min_{mode}")
+            target = (
+                derived_dir(output_dir, handle.path) / f"spectrum_{label}_{signature}.csv"
+            )
             summary["csvPath"] = write_spectrum_csv(target, mz_values, intensity_values)
 
         # 峰数不多时允许全量内联；否则只回传 top-N，并说明被省略了多少。
@@ -388,7 +444,10 @@ class MsService:
             result["recordsOmitted"] = len(records) - len(result["records"])
 
         if write_csv:
-            target = derived_dir(output_dir, handle.path) / "scans.csv"
+            signature = _query_digest(
+                {"stride": stride, "mzMin": mz_min, "mzMax": mz_max}
+            )
+            target = derived_dir(output_dir, handle.path) / f"scans_{signature}.csv"
             result["csvPath"] = write_scans_csv(target, records)
 
         if conversion.get("status") not in (None, "input-is-mzml"):

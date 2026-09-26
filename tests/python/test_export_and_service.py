@@ -142,15 +142,27 @@ class PathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(resolve_output_dir(tmp), Path(tmp).resolve())
 
-    def test_derived_dir_is_created_and_namespaced_per_source(self) -> None:
+    def test_derived_dir_is_namespaced_by_source_path(self) -> None:
+        # 目录名 = 可读前缀 + 源绝对路径的短摘要。**摘要不是装饰**：mzML 的命名只由
+        # 「上一级目录名 + 文件名」决定，所以同一个源转两次到不同 outputDir 会得到
+        # 完全同名的 mzML；派生目录若只按名字归并，两份数据的 CSV 就会互相覆盖。
         with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp) / "2000-01-01" / "sample.d"
-            source.mkdir(parents=True)
+            root = Path(tmp)
+            first = root / "run-a" / "2000-01-01" / "sample.d"
+            second = root / "run-b" / "2000-01-01" / "sample.d"
+            first.mkdir(parents=True)
+            second.mkdir(parents=True)
 
-            target = derived_dir(Path(tmp) / "out", source)
+            target = derived_dir(root / "out", first)
+            again = derived_dir(root / "out", first)
+            other = derived_dir(root / "out", second)
 
             self.assertTrue(target.is_dir())
-            self.assertEqual(target.name, "sample")
+            self.assertRegex(target.name, r"^sample_[0-9a-f]{8}$")
+            # 同一份源 → 同一条路径（入参的纯函数）
+            self.assertEqual(target, again)
+            # 同名但不同路径的两个源 → 两个目录
+            self.assertNotEqual(target, other)
 
     def test_unsafe_characters_are_replaced(self) -> None:
         # 'a/b:c*?"<>|' 里的非法字符是 / : * ? " < > |，共 8 个，
@@ -367,6 +379,137 @@ class ScansServiceTests(unittest.TestCase):
             )
             _, rows = read_csv(result["csvPath"])
             self.assertEqual(len(rows), 60)
+
+
+class DerivedCsvIdentityTests(unittest.TestCase):
+    """派生 CSV 的身份：不同查询不能覆盖同一个文件（P0-2）。"""
+
+    def _service(
+        self, root: Path, *, name: str = "fake.mzML", sub: str = ""
+    ) -> tuple[MsService, Path]:
+        mzml = (root / sub / name) if sub else (root / name)
+        mzml.parent.mkdir(parents=True, exist_ok=True)
+        mzml.write_bytes(b"x")
+        handle = make_handle(mzml, (1.0, 1.01, 1.02), (10.0, 99.0, 50.0))
+        return MsService(cache=FakeCache(handle)), mzml
+
+    @staticmethod
+    def _peaks(mz: tuple[float, ...], intensity: tuple[float, ...]):
+        return np.asarray(mz), np.asarray(intensity), 1
+
+    def test_two_modes_at_one_rt_write_two_files(self) -> None:
+        # 实测过的原始缺陷：apex / nearest / 筛空 三次调用返回同一个 csvPath，
+        # 于是"上一次汇报出去的路径"会读到另一次查询的结果。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml = self._service(root)
+            peaks = self._peaks((100.0, 200.0), (1.0, 2.0))
+
+            with patch("ms_reader.mzml_reader.read_spectrum_by_index", return_value=peaks):
+                apex = service.spectrum(
+                    mzml, retention_time=1.0, mode="apex", output_dir=root / "out"
+                )
+                nearest = service.spectrum(
+                    mzml, retention_time=1.0, mode="nearest", output_dir=root / "out"
+                )
+
+            self.assertNotEqual(apex["csvPath"], nearest["csvPath"])
+            self.assertTrue(Path(apex["csvPath"]).is_file())
+            self.assertTrue(Path(nearest["csvPath"]).is_file())
+
+    def test_the_same_query_twice_keeps_one_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml = self._service(root)
+            peaks = self._peaks((100.0,), (1.0,))
+
+            with patch("ms_reader.mzml_reader.read_spectrum_by_index", return_value=peaks):
+                first = service.spectrum(mzml, retention_time=1.0, output_dir=root / "out")
+                second = service.spectrum(mzml, retention_time=1.0, output_dir=root / "out")
+
+            self.assertEqual(first["csvPath"], second["csvPath"])
+            self.assertEqual(
+                len(list(Path(first["csvPath"]).parent.glob("spectrum_*.csv"))), 1
+            )
+
+    def test_an_integer_and_a_float_bound_share_one_csv(self) -> None:
+        # JSON 把 100 解析成 int、100.0 解析成 float；两者是同一个查询。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml = self._service(root)
+            peaks = self._peaks((100.0, 200.0), (1.0, 2.0))
+
+            with patch("ms_reader.mzml_reader.read_spectrum_by_index", return_value=peaks):
+                as_int = service.spectrum(
+                    mzml, retention_time=1.0, mz_min=100, output_dir=root / "out"
+                )
+                as_float = service.spectrum(
+                    mzml, retention_time=1.0, mz_min=100.0, output_dir=root / "out"
+                )
+
+            self.assertEqual(as_int["csvPath"], as_float["csvPath"])
+
+    def test_same_basename_in_two_dirs_gets_two_csv_dirs(self) -> None:
+        # 实测过的原始缺陷：两份不同的 mzML 同名 → 共用派生目录 →
+        # 一份质心化的 scans.csv 被另一份 profile 版覆盖。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service_a, mzml_a = self._service(root, sub="a")
+            service_b, mzml_b = self._service(root, sub="b")
+            peaks = self._peaks((100.0,), (1.0,))
+
+            with patch("ms_reader.mzml_reader.read_spectrum_by_index", return_value=peaks):
+                first = service_a.spectrum(
+                    mzml_a, retention_time=1.0, output_dir=root / "out"
+                )
+                second = service_b.spectrum(
+                    mzml_b, retention_time=1.0, output_dir=root / "out"
+                )
+
+            self.assertEqual(mzml_a.name, mzml_b.name)
+            self.assertNotEqual(
+                Path(first["csvPath"]).parent, Path(second["csvPath"]).parent
+            )
+
+
+    def test_two_tic_windows_write_two_files(self) -> None:
+        # 同一类缺陷在 TIC 上也存在：原命名是固定的 tic_{来源}.csv，m/z 窗口不在里面，
+        # 于是不同窗口的两条 TIC 曲线互相覆盖。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml = self._service(root)
+            peaks = self._peaks((100.0,), (1000.0,))
+
+            with patch("ms_reader.mzml_reader.read_spectrum_by_index", return_value=peaks):
+                full = service.tic(mzml, output_dir=root / "out", source_kind="spectra")
+                windowed = service.tic(
+                    mzml,
+                    output_dir=root / "out",
+                    source_kind="spectra",
+                    mz_min=1000.0,
+                    mz_max=2000.0,
+                )
+
+            self.assertNotEqual(full["csvPath"], windowed["csvPath"])
+            self.assertTrue(Path(full["csvPath"]).is_file())
+            self.assertTrue(Path(windowed["csvPath"]).is_file())
+
+    def test_two_strides_write_two_files(self) -> None:
+        # 扫描表同理：原命名是固定的 scans.csv，stride 不在里面。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml = self._service(root)
+            peaks = self._peaks((100.0,), (1.0,))
+
+            with patch("ms_reader.mzml_reader.read_spectrum_by_index", return_value=peaks):
+                every = service.scans(mzml, output_dir=root / "out", stride=1)
+                half = service.scans(mzml, output_dir=root / "out", stride=2)
+
+            self.assertNotEqual(every["csvPath"], half["csvPath"])
+            _, every_rows = read_csv(every["csvPath"])
+            _, half_rows = read_csv(half["csvPath"])
+            self.assertEqual(len(every_rows), 3)
+            self.assertEqual(len(half_rows), 2)
 
 
 if __name__ == "__main__":

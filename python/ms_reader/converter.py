@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -28,7 +27,7 @@ from .d_metadata import read_d_metadata
 from .errors import MsError
 from .formats import SourceFormat, detect_source_format, unsupported_message
 from .msaccess import read_spectrum_table
-from .paths import ensure_dir, resolve_output_dir, safe_name
+from .paths import ensure_dir, path_digest, resolve_output_dir, safe_name
 from .proteowizard import DEFAULT_TIMEOUT_S, find_msconvert
 from .pymzml_support import close_reader, open_reader
 
@@ -104,6 +103,27 @@ def build_filter_args(
     return args
 
 
+# --filter 与它后面的取值是分开的两个列表项，讲人话时要把 --filter 本身滤掉。
+_FILTER_FLAG = "--filter"
+
+
+def _conversion_options(
+    filter_args: list[str], conversion_flags: list[str]
+) -> dict[str, list[str]]:
+    """一次转换的选项，与 sidecar 里记录的两个字段同构，因此可以直接比较。"""
+
+    return {"filters": list(filter_args), "conversionFlags": list(conversion_flags)}
+
+
+def _describe_conversion(options: dict[str, list[str]]) -> str:
+    """把转换选项讲成人话，用在"缓存与本次请求不一致"的警告里。"""
+
+    filters = [item for item in options["filters"] if item != _FILTER_FLAG]
+    flags = list(options["conversionFlags"])
+    text = "、".join(filters) if filters else "无过滤器"
+    return f"{text}；开关={'、'.join(flags) if flags else '无'}"
+
+
 def mzml_output_path(source: str | Path, output_dir: str | Path | None = None) -> Path:
     """推导 mzML 输出路径。
 
@@ -119,9 +139,8 @@ def mzml_output_path(source: str | Path, output_dir: str | Path | None = None) -
 
     sidecar = _sidecar_path(candidate)
     if candidate.exists() and sidecar.is_file() and not _sidecar_matches(sidecar, source_path):
-        digest = hashlib.sha1(
-            str(source_path.resolve()).encode("utf-8")
-        ).hexdigest()[:8]
+        # 与派生 CSV 目录共用同一套"路径摘要"命名法（paths.path_digest）。
+        digest = path_digest(source_path.resolve())
         candidate = directory / f"{base}_{digest}.mzML"
     return candidate
 
@@ -226,6 +245,27 @@ def convert_to_mzml(
     executable = find_msconvert(msconvert_path)
     output_path = mzml_output_path(source_path, output_dir)
 
+    # 本次请求的转换选项必须在复用判定**之前**算出来：缓存的 mzML 是**某一次**
+    # 转换的产物，只有选项一致时它才是本次请求的答案。顺带一个收益：过滤器取值
+    # 非法时现在会当场报错，而不是被"缓存命中"掩盖过去。
+    filter_args = build_filter_args(
+        peak_picking=peak_picking,
+        threshold_mode=threshold_mode,
+        threshold_value=threshold_value,
+        threshold_orientation=threshold_orientation,
+        ms_level=ms_level,
+    )
+
+    # 这两个是 msconvert 的**顶层开关**而不是 --filter 项：
+    # Thermo 的 SIM/SRM 数据默认只写成色谱，不开就真的没有谱。
+    conversion_flags: list[str] = []
+    if sim_as_spectra:
+        conversion_flags.append("--simAsSpectra")
+    if srm_as_spectra:
+        conversion_flags.append("--srmAsSpectra")
+
+    requested_options = _conversion_options(filter_args, conversion_flags)
+
     reuse_blocker: str | None = None
     if output_path.exists() and not overwrite:
         sidecar = _sidecar_path(output_path)
@@ -236,18 +276,34 @@ def convert_to_mzml(
                 # sidecar 新鲜：直接采信它记录的校验结论。这样一次缓存命中
                 # 不必再去跑厂商侧基准（Thermo 上 spectrum_table 要数秒）。
                 recorded = _read_sidecar(sidecar)
-                return {
-                    "status": "reused",
-                    "mzmlPath": str(output_path),
-                    "sizeMb": round(output_path.stat().st_size / (1024 * 1024), 2),
-                    "elapsedS": 0.0,
-                    "msconvertPath": str(executable),
-                    "filters": [],
-                    "message": "已存在同名 mzML，直接复用；需要重转请传 overwrite=true。",
-                    "verification": recorded.get("verification")
-                    or {"checked": False, "reason": "sidecar 里没有校验结论。"},
-                    "warnings": [],
-                }
+                cached_options = _conversion_options(
+                    recorded.get("filters") or [],
+                    recorded.get("conversionFlags") or [],
+                )
+                if cached_options != requested_options:
+                    # 缓存是**另一次**转换的产物，不能当作本次请求的答案。
+                    # 缺这两个字段的老 sidecar 也会落到这里——不确定就重转。
+                    reuse_blocker = (
+                        "已有 mzML 的转换选项与本次请求不一致"
+                        f"（缓存：{_describe_conversion(cached_options)}；"
+                        f"本次：{_describe_conversion(requested_options)}）"
+                    )
+                else:
+                    return {
+                        "status": "reused",
+                        "mzmlPath": str(output_path),
+                        "sizeMb": round(output_path.stat().st_size / (1024 * 1024), 2),
+                        "elapsedS": 0.0,
+                        "msconvertPath": str(executable),
+                        # 回传**记录的真实选项**而不是空列表：复用结果要能自证
+                        # 它是怎么转出来的。
+                        "filters": cached_options["filters"],
+                        "conversionFlags": cached_options["conversionFlags"],
+                        "message": "已存在同名 mzML，且转换选项一致，直接复用；需要重转请传 overwrite=true。",
+                        "verification": recorded.get("verification")
+                        or {"checked": False, "reason": "sidecar 里没有校验结论。"},
+                        "warnings": [],
+                    }
         else:
             # 没有 sidecar、或 sidecar 属于别的源数据：先校验再决定能否复用。
             check = _verify_against_source(
@@ -278,21 +334,6 @@ def convert_to_mzml(
                 }
 
     ensure_dir(output_path.parent)
-    filter_args = build_filter_args(
-        peak_picking=peak_picking,
-        threshold_mode=threshold_mode,
-        threshold_value=threshold_value,
-        threshold_orientation=threshold_orientation,
-        ms_level=ms_level,
-    )
-
-    # 这两个是 msconvert 的**顶层开关**而不是 --filter 项：
-    # Thermo 的 SIM/SRM 数据默认只写成色谱，不开就真的没有谱。
-    conversion_flags: list[str] = []
-    if sim_as_spectra:
-        conversion_flags.append("--simAsSpectra")
-    if srm_as_spectra:
-        conversion_flags.append("--srmAsSpectra")
 
     command = [
         str(executable),

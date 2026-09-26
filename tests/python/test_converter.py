@@ -369,5 +369,111 @@ class EnsureMzmlTests(unittest.TestCase):
         self.assertEqual(outcome["elapsedS"], 0.0)
 
 
+class ReuseOptionTests(unittest.TestCase):
+    """缓存复用的判据：转换选项必须与缓存一致（P0-1）。
+
+    实测过的原始缺陷：sidecar 里明明记着 ``filters`` / ``conversionFlags``，
+    复用分支却从不读它们——``peakPicking=cwt`` 与 ``msLevel=2 + 阈值`` 两组请求
+    都返回了 vendor 质心化的旧缓存，且 ``filters: []``、``warnings: []``，
+    看不出参数没有生效。
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.raw = self.root / "sample.raw"
+        self.raw.write_bytes(b"\x01\xa1" + "Finnigan".encode("utf-16-le") + b"\x00" * 128)
+        self.out = self.root / "out"
+        self.out.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _fake_msconvert(command, **_kwargs):
+        out_dir = Path(command[command.index("-o") + 1])
+        name = command[command.index("--outfile") + 1]
+        (out_dir / name).write_bytes(b'<?xml version="1.0"?><indexedmzML/>')
+        return subprocess.CompletedProcess(command, 0, stdout="done", stderr="")
+
+    def _convert(self, *, overwrite: bool = False, **options):
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch("ms_reader.converter.subprocess.run", side_effect=self._fake_msconvert):
+                with patch(
+                    "ms_reader.converter.read_spectrum_table",
+                    return_value={"spectrumCount": 42, "byMsLevel": {"1": 42}},
+                ):
+                    with patch("ms_reader.converter.count_spectra", return_value=42):
+                        return convert_to_mzml(self.raw, self.out, overwrite=overwrite, **options)
+
+    def _seed_cache(self, **options):
+        """先按给定选项真转一次，留下 mzML + sidecar。"""
+
+        seeded = self._convert(overwrite=True, **options)
+        self.assertEqual(seeded["status"], "converted")
+        return seeded
+
+    def test_a_changed_filter_does_not_reuse_the_cache(self) -> None:
+        self._seed_cache()                      # 默认：peakPicking vendor msLevel=1-
+
+        result = self._convert(peak_picking="cwt")
+
+        self.assertEqual(result["status"], "converted")
+        self.assertIn("peakPicking cwt msLevel=1-", result["filters"])
+        self.assertTrue(
+            any("不一致" in item for item in result["warnings"]), result["warnings"]
+        )
+
+    def test_identical_options_still_reuse_the_cache(self) -> None:
+        seeded = self._seed_cache()
+
+        result = self._convert()
+
+        self.assertEqual(result["status"], "reused")
+        # 复用的返回体要能自证：回传记录的真实过滤器，而不是硬编码的空列表。
+        self.assertEqual(result["filters"], seeded["filters"])
+        self.assertIn("peakPicking vendor msLevel=1-", result["filters"])
+
+    def test_the_thermo_spectra_flags_are_part_of_the_signature(self) -> None:
+        self._seed_cache()
+
+        result = self._convert(sim_as_spectra=True)
+
+        self.assertEqual(result["status"], "converted")
+        self.assertIn("--simAsSpectra", result["conversionFlags"])
+
+    def test_a_threshold_change_does_not_reuse_the_cache(self) -> None:
+        self._seed_cache()
+
+        result = self._convert(
+            threshold_mode="absolute", threshold_value=500, threshold_orientation="most-intense"
+        )
+
+        self.assertEqual(result["status"], "converted")
+        self.assertIn("threshold absolute 500 most-intense", result["filters"])
+
+    def test_a_sidecar_without_recorded_options_is_not_reused(self) -> None:
+        # 更早版本写的 sidecar 没有这两个字段：不确定就不复用（无法验证 ≠ 通过）。
+        seeded = self._seed_cache()
+        sidecar = Path(str(seeded["mzmlPath"]) + ".source.json")
+        payload = json.loads(sidecar.read_text(encoding="utf-8"))
+        payload.pop("filters")
+        payload.pop("conversionFlags")
+        sidecar.write_text(json.dumps(payload), encoding="utf-8")
+
+        result = self._convert()
+
+        self.assertEqual(result["status"], "converted")
+
+    def test_bad_filter_is_rejected_even_when_a_cache_exists(self) -> None:
+        # 顺带收益：过滤器取值非法时当场报错，而不是被"缓存命中"掩盖。
+        self._seed_cache()
+
+        with self.assertRaises(MsError) as caught:
+            self._convert(peak_picking="magic")
+
+        self.assertEqual(caught.exception.code, "BAD_FILTER")
+
+
 if __name__ == "__main__":
     unittest.main()

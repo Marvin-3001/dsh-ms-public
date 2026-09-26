@@ -15,7 +15,7 @@ DeepSeek Harness。
 | 工具 | 作用 |
 |---|---|
 | `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、峰数统计与 apex。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
-| `ms_convert` | 调用本机 msconvert 把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；已有 mzML 默认复用 |
+| `ms_convert` | 调用本机 msconvert 把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC，完整表格落盘 CSV |
@@ -166,13 +166,25 @@ $env:PYTHONPATH = "$PWD\python"
 output/
 ├─ <上一级目录名>_<文件名>.mzML          # 转换产物
 ├─ <同名>.mzML.source.json               # 来源指纹：路径、mtime、体积、格式、过滤器、校验结论
-└─ <文件名>/                             # 该源数据的派生 CSV
-   ├─ tic_chromatogram.csv | tic_spectra.csv
-   ├─ spectrum_rt<保留时间>min.csv
-   └─ scans.csv
+└─ <文件名>_<路径摘要>/                   # 该源数据的派生 CSV（摘要 = 源绝对路径 sha1 前 8 位）
+   ├─ tic_<来源>_<查询签名>.csv
+   ├─ spectrum_rt<保留时间>min_<mode>_<查询签名>.csv
+   └─ scans_<查询签名>.csv
 ```
 
-同名冲突只在「同名的 mzML 旁边有 sidecar 且指向别的源数据」时才追加路径哈希；
+**文件名里的两个"签名"是身份，不是装饰。**
+
+- **派生目录的路径摘要**：mzML 的命名只由「源数据上一级目录名 + 文件名」决定，所以
+  **同一个源转两次到不同 outputDir**（例如分别用 `vendor` / `cwt` 峰检测）会得到
+  **完全同名**的 mzML。派生目录若只按文件名归并，这两份数据的 CSV 就会互相覆盖，
+  而返回给调用方的 `csvPath` 看起来毫无异常。摘要取源绝对路径的 sha1 前 8 位，
+  是入参的纯函数：同一份 mzML 永远得到同一个目录，删掉目录再算还是它。
+- **CSV 的查询签名**：覆盖所有**决定 CSV 内容**的参数（`mode`、`windowMin`、`mzMin`/`mzMax`、
+  `minIntensity`、`normalize`、合并参数、以及**原始请求的保留时间**；TIC 与扫描表同理）。
+  同一查询重复调用会**覆盖自己**（幂等），不同查询各自成文件，不会互相覆盖。
+  只影响对话内摘要的参数（`topN`、`maxInlinePeaks`）不进签名。
+
+同名 mzML 的冲突只在「旁边有 sidecar 且指向别的源数据」时才追加路径哈希；
 其余情况按同一样品的缓存处理，复用时做完整性校验，校验不通过会自动重转。
 sidecar 新鲜时直接采信它记录的校验结论，不再重跑厂商侧基准（Thermo 上一次要数秒）。
 
@@ -190,10 +202,19 @@ sidecar 新鲜时直接采信它记录的校验结论，不再重跑厂商侧基
 偏少说明转换被截断，会直接报错而不是静默通过；偏多通常是计数口径差异，以警告给出。
 自动复用缓存前也会做同样的校验，不一致就重新转换，而不是把可疑的 mzML 交出去。
 
+**改了转换参数却像是没生效**
+不会。复用要求缓存 mzML 的转换选项与本次请求**逐项一致**（`peakPicking`、阈值、`msLevel`、
+`simAsSpectra`/`srmAsSpectra`），不一致就重新转换，并在 `warnings` 里写明
+「已有 mzML 的转换选项与本次请求不一致（缓存：…；本次：…）」。
+复用的返回体里 `filters` 回传的是**记录的真实过滤器**，不再是空列表。
+更早版本写的 sidecar 若缺少这两个字段，一律按"不确定"处理并重转。
+
 **Thermo：SIM / SRM 的谱不见了**
 这是 Thermo 数据本身的组织方式：SIM 与 SRM/PRM 以**色谱**存放，不是谱。
 转换时加 `simAsSpectra=true` / `srmAsSpectra=true` 才会写成谱图。默认关闭是为了不改变
 其它数据的转换结果，所以含 SIM/SRM 的文件需要显式打开。
+这两个开关也参与复用判据：在"默认转出来的"缓存旁边加上 `simAsSpectra=true` 会**触发重转**，
+而不是复用那份不含 SIM 谱的缓存。
 
 **Thermo：retention time 的单位**
 `.raw` 与 `msaccess` 的 RT 是**秒**，mzML 里是**分钟**。`ms_probe` 对 Thermo 会同时给出
