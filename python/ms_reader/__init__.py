@@ -31,7 +31,12 @@ from .converter import (
 from .d_metadata import read_d_metadata
 from .errors import MsError
 from .export import write_rows_csv, write_scans_csv, write_spectrum_csv, write_tic_csv
-from .formats import SourceFormat, detect_source_format, looks_like_thermo_raw
+from .formats import (
+    SourceFormat,
+    detect_source_format,
+    is_mzml_input,
+    looks_like_thermo_raw,
+)
 from .mzml_reader import (
     MzmlCache,
     MzmlHandle,
@@ -68,6 +73,7 @@ __all__ = [
     "expected_spectra",
     "find_msaccess",
     "find_msconvert",
+    "is_mzml_input",
     "looks_like_thermo_raw",
     "merge_spectra",
     "mzml_output_path",

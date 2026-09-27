@@ -20,12 +20,19 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import subprocess
 import time
+from typing import Callable
 
 from .d_metadata import read_d_metadata
 from .errors import MsError
-from .formats import SourceFormat, detect_source_format, unsupported_message
+from .formats import (
+    SourceFormat,
+    detect_source_format,
+    is_mzml_input,
+    unsupported_message,
+)
 from .msaccess import read_spectrum_table
 from .paths import ensure_dir, path_digest, resolve_output_dir, safe_name
 from .proteowizard import DEFAULT_TIMEOUT_S, find_msconvert
@@ -38,6 +45,102 @@ from .pymzml_support import close_reader, open_reader
 _PEAK_PICKING_CHOICES = ("vendor", "cwt", "true")
 _THRESHOLD_MODES = ("absolute", "relative")
 _THRESHOLD_ORIENTATIONS = ("most-intense", "least-intense")
+
+# msconvert 的 int_set 写法（--help 原文：'[a,b]' 与 'a[-][b]' 等价）：
+# 允许数字、逗号、连字符、方括号与空白；其余一律拒掉——取值越界同样会
+# 让 msconvert 以退出码 0 静默不产出文件。
+_INT_SET_ALLOWED = re.compile(r"^[0-9,\-\s\[\]]+$")
+
+
+def _validated_int_set(value: str, name: str) -> str:
+    """校验并规范化一个 int_set 取值。
+
+    :param value: 调用方给的表达式。
+    :param name: 参数名，用于报错。
+    :returns: 去掉首尾空白的表达式。
+    :raises MsError: 空、含非法字符，或根本解析不出级数。
+    """
+
+    cleaned = value.strip()
+    if not cleaned:
+        raise MsError("BAD_FILTER", f"{name} 不能是空字符串；不想筛级数就不要传它。")
+    if not _INT_SET_ALLOWED.match(cleaned) or not any(ch.isdigit() for ch in cleaned):
+        raise MsError(
+            "BAD_FILTER",
+            f"{name} 只能是 msconvert 的 int_set 写法（如 '2'、'1,2'、'2-'、'[1,3]'），"
+            f"收到 {value!r}。",
+        )
+    if _int_set_matcher(cleaned) is None:
+        raise MsError(
+            "BAD_FILTER",
+            f"{name} 的 int_set 写法无法解析：{value!r}。支持 '2'、'1,2'、'2-'、'[1,3]'。",
+        )
+    return cleaned
+
+
+def _int_set_matcher(expression: str) -> Callable[[int], bool] | None:
+    """把 int_set 写法编译成「某个级数是否属于该集合」的判定。
+
+    覆盖 msconvert 帮助里列出的形式：``a``、``a-``（a 及以上）、``a-b``，
+    多项用逗号或空白分隔、整体可带方括号。解析不了就返回 None——调用方据此
+    退化为"无法核对"，而不是猜一个集合出来。
+
+    :param expression: int_set 表达式。
+    :returns: 判定函数，或 None。
+    """
+
+    text = expression.strip().strip("[]").replace(",", " ")
+    tests: list[Callable[[int], bool]] = []
+    for token in text.split():
+        if token.endswith("-") and token[:-1].isdigit():
+            low = int(token[:-1])
+            tests.append(lambda value, low=low: value >= low)
+        elif "-" in token:
+            low_text, _, high_text = token.partition("-")
+            if not (low_text.isdigit() and high_text.isdigit()):
+                return None
+            low, high = int(low_text), int(high_text)
+            tests.append(lambda value, low=low, high=high: low <= value <= high)
+        elif token.isdigit():
+            exact = int(token)
+            tests.append(lambda value, exact=exact: value == exact)
+        elif token:
+            return None
+    if not tests:
+        return None
+    return lambda value: any(test(value) for test in tests)
+
+
+def _expected_for_levels(by_ms_level: object, expression: str) -> int | None:
+    """从**逐级**基准里取出请求级数的谱数小计；无法判定时返回 None。
+
+    厂商侧逐级基准目前只有 Thermo 的 ``msaccess spectrum_table`` 提供
+    （安捷伦的 ``MSTS.xml`` 只报总数，``byMsLevel`` 为 None）。
+
+    **一级都没匹配上时返回 0，而不是 None**：基准给了、只是里面没有你请求的级数，
+    这是"知道结果会是 0"，不是"不知道"。实测本机一份 Thermo ``.raw`` 的基准是
+    ``{'1': 42}``（全是 MS1），此时传 ``keepMsLevels=2`` 的产物必然是**空 mzML**
+    ——那必须报出来，而不是含糊成"无法核对"。None 只留给"压根没有可用基准"。
+
+    :param by_ms_level: ``{级数: 谱数}``，可能为 None 或空。
+    :param expression: 请求保留的级数（int_set）。
+    :returns: 小计（可能是 0），或 None（没有逐级基准 / 解析不了 / 键不是整数）。
+    """
+
+    if not isinstance(by_ms_level, dict) or not by_ms_level:
+        return None
+    matcher = _int_set_matcher(expression)
+    if matcher is None:
+        return None
+    total = 0
+    for key, count in by_ms_level.items():
+        try:
+            level = int(str(key))
+        except (TypeError, ValueError):
+            return None
+        if matcher(level):
+            total += int(count)
+    return total
 
 
 # find_msconvert 现在住在 ms_reader.proteowizard（msaccess 也要用它，
@@ -52,6 +155,7 @@ def build_filter_args(
     threshold_value: float | None = None,
     threshold_orientation: str = "most-intense",
     ms_level: str = "1-",
+    keep_ms_levels: str | None = None,
 ) -> list[str]:
     """构造 ``--filter`` 参数列表。
 
@@ -61,11 +165,19 @@ def build_filter_args(
     :param threshold_mode: ``absolute``/``relative``；None 表示不做阈值过滤。
     :param threshold_value: 阈值大小，必须与 mode 同时给出。
     :param threshold_orientation: ``most-intense`` 或 ``least-intense``。
-    :param ms_level: 应用峰检测的 ms level 表达式（msconvert 的 int_set）。
-        ``1-`` 表示所有水平，这也是 ProteoWizard 自己给这类参数用的默认写法；
-        ``2`` 只处理 MS2，``2-`` 处理 MS2 及以上。
+    :param ms_level: **峰检测**应用的 ms level 表达式（msconvert 的 int_set）。
+        ``1-`` 表示所有水平（ProteoWizard 自己给这类参数的默认写法）；``2``
+        只对 MS2 做峰检测，``2-`` 对 MS2 及以上做。
+        **它不筛选写出的谱**：未被覆盖的级数会以**未质心化（profile）**的形式
+        留在 mzML 里——实测 56 张谱一张不少、``expectedScans == actualScans``，
+        而 MS1 的逐谱峰数从数百涨到 22 万级、体积 0.67 MB → 23.57 MB。
+        要真正丢掉某些级数，用 ``keep_ms_levels``。
+    :param keep_ms_levels: 只**保留**这些级数的谱（msconvert 的**谱表过滤器**
+        ``msLevel <set>``，与上面 peakPicking 的 ``msLevel=`` 是两个不同的东西）；
+        None 表示全部保留。它会让谱数真的变少，因此调用方的完整性校验必须
+        按级数比对或降级为警告（见 :func:`_verify_against_source`）。
     :returns: 交替出现的 ``--filter`` 与过滤器字符串。
-    :raises MsError: 任一取值不在白名单内。
+    :raises MsError: 任一取值不在白名单内，或 int_set 写法无法解析。
     """
 
     if peak_picking not in _PEAK_PICKING_CHOICES:
@@ -89,8 +201,18 @@ def build_filter_args(
             f"{_THRESHOLD_ORIENTATIONS} 之一，收到 {threshold_orientation!r}；"
             "缺了这一项 msconvert 会以退出码 0 静默不产出文件。",
         )
+    keep_levels = None
+    if keep_ms_levels is not None:
+        keep_levels = _validated_int_set(keep_ms_levels, "keepMsLevels")
 
     filters = [f"peakPicking {peak_picking} msLevel={ms_level}"]
+    if keep_levels is not None:
+        # 谱表过滤器：**真的丢掉**其它级数的谱。位置有两条约束：
+        # ① 必须在 peakPicking 之后——msconvert 帮助写明 vendor 质心化
+        #    "IT MUST BE THE FIRST FILTER IN ANY LIST OF FILTERS";
+        # ② 尽量靠前——先丢掉不要的谱，后面的 threshold / zeroSamples
+        #    就不必在它们身上白做工。
+        filters.append(f"msLevel {keep_levels}")
     if threshold_mode is not None:
         filters.append(
             f"threshold {threshold_mode} {threshold_value:g} {threshold_orientation}"
@@ -124,24 +246,39 @@ def _describe_conversion(options: dict[str, list[str]]) -> str:
     return f"{text}；开关={'、'.join(flags) if flags else '无'}"
 
 
-def mzml_output_path(source: str | Path, output_dir: str | Path | None = None) -> Path:
-    """推导 mzML 输出路径。
-
-    命名沿用「上一级目录名_文件名.mzML」。只有当同名的 mzML 旁边有 sidecar
-    且 sidecar 记录的是**另一个**源数据时，才追加路径哈希——那才是确凿的撞名。
-    没有 sidecar 的同名文件按「本样品的缓存」处理，并在复用时做完整性校验。
-    """
+def plain_mzml_path(source: str | Path, output_dir: str | Path | None = None) -> Path:
+    """改道**之前**的候选路径：``<上一级目录名>_<文件名>.mzML``。"""
 
     source_path = Path(source)
     directory = resolve_output_dir(output_dir)
     base = f"{safe_name(source_path.parent.name)}_{safe_name(source_path.stem)}"
-    candidate = directory / f"{base}.mzML"
+    return directory / f"{base}.mzML"
+
+
+def mzml_output_path(source: str | Path, output_dir: str | Path | None = None) -> Path:
+    """推导 mzML 输出路径。
+
+    命名沿用「上一级目录名_文件名.mzML」。**只有当同名的 mzML 已经存在、
+    而它没有可用的来源 sidecar（或 sidecar 记录的是另一个源数据）时**，
+    才追加路径哈希——那才是确凿的撞名。
+
+    sidecar 是"这份 mzML 属于谁"的凭据，不只是缓存优化：没有它就无从确认
+    目标路径上那个文件是不是本样品的产物。所以这种情况改道到带哈希的路径，
+    **既不把它当作本次的缓存、也不覆盖它**（实测：两个同名父目录下的同名 `.d`
+    会落到同一个 mzML 路径，而同一采集方法的两次运行谱数相同，靠谱数区分不了）。
+
+    改道这件事由 :func:`convert_to_mzml` 写进 ``warnings``，不静默发生。
+    """
+
+    source_path = Path(source)
+    candidate = plain_mzml_path(source_path, output_dir)
 
     sidecar = _sidecar_path(candidate)
-    if candidate.exists() and sidecar.is_file() and not _sidecar_matches(sidecar, source_path):
+    owned = sidecar.is_file() and _sidecar_matches(sidecar, source_path)
+    if candidate.exists() and not owned:
         # 与派生 CSV 目录共用同一套"路径摘要"命名法（paths.path_digest）。
         digest = path_digest(source_path.resolve())
-        candidate = directory / f"{base}_{digest}.mzML"
+        candidate = candidate.parent / f"{candidate.stem}_{digest}.mzML"
     return candidate
 
 
@@ -209,6 +346,7 @@ def convert_to_mzml(
     threshold_value: float | None = None,
     threshold_orientation: str = "most-intense",
     ms_level: str = "1-",
+    keep_ms_levels: str | None = None,
     sim_as_spectra: bool = False,
     srm_as_spectra: bool = False,
     msconvert_path: str | Path | None = None,
@@ -223,7 +361,11 @@ def convert_to_mzml(
     :param threshold_mode: ``absolute``/``relative``，可选。
     :param threshold_value: 阈值，需与 mode 同时给出。
     :param threshold_orientation: 阈值方向，默认 ``most-intense``。
-    :param ms_level: 峰检测应用的 ms level 表达式，默认 ``1-``（所有水平）。
+    :param ms_level: **峰检测**应用的 ms level 表达式，默认 ``1-``（所有水平）。
+        它不筛选写出的谱：未覆盖的级数会以未质心化（profile）的形式留下，
+        详见 :func:`build_filter_args`。
+    :param keep_ms_levels: 只保留这些级数的谱（谱表过滤器）。它**会让谱数真的变少**，
+        所以完整性校验改为：有逐级基准时按级数比对，没有时降级为一条写明原因的警告。
     :param sim_as_spectra: 把 SIM（选择离子监测）写成谱图而不是色谱。
         Thermo 的 SIM 数据默认只以色谱存在，不开这个开关就**没有这些谱**。
     :param srm_as_spectra: 同上，针对 SRM/PRM。
@@ -245,6 +387,17 @@ def convert_to_mzml(
     executable = find_msconvert(msconvert_path)
     output_path = mzml_output_path(source_path, output_dir)
 
+    # 改道不是静默行为：目标路径上若已有一个"认不出归属"的 mzML，说清楚
+    # 本次为什么换了个名字写（原文件既没被复用、也没被覆盖）。
+    diverted_note: str | None = None
+    plain_candidate = plain_mzml_path(source_path, output_dir)
+    if output_path != plain_candidate:
+        diverted_note = (
+            f"目标路径上已存在 {plain_candidate.name}，但它没有可用的来源 sidecar"
+            "（缺失、损坏，或记录的是别的源数据）：本次转换改道到带哈希的路径，"
+            "既不把它当作缓存、也不覆盖它"
+        )
+
     # 本次请求的转换选项必须在复用判定**之前**算出来：缓存的 mzML 是**某一次**
     # 转换的产物，只有选项一致时它才是本次请求的答案。顺带一个收益：过滤器取值
     # 非法时现在会当场报错，而不是被"缓存命中"掩盖过去。
@@ -254,6 +407,7 @@ def convert_to_mzml(
         threshold_value=threshold_value,
         threshold_orientation=threshold_orientation,
         ms_level=ms_level,
+        keep_ms_levels=keep_ms_levels,
     )
 
     # 这两个是 msconvert 的**顶层开关**而不是 --filter 项：
@@ -305,33 +459,21 @@ def convert_to_mzml(
                         "warnings": [],
                     }
         else:
-            # 没有 sidecar、或 sidecar 属于别的源数据：先校验再决定能否复用。
-            check = _verify_against_source(
-                source_path,
-                output_path,
-                source_format,
-                strict=False,
-                msconvert_path=msconvert_path,
-                timeout_s=timeout_s,
+            # 走到这里说明目标路径上的 mzML **没有可用的来源 sidecar**（缺失、损坏，
+            # 或记录的是别的源数据）。sidecar 是"这份 mzML 属于谁"的凭据，
+            # 没有它就无从确认那个文件是本次请求的产物——**不再按谱图数复用**。
+            #
+            # 实测（本地验证记录）：同一采集方法的两次运行谱数天然相同
+            # （本机 56 == 56），靠"谱数相等"判定会把另一个样品的数据当成本样品的
+            # 缓存交出去；缓存文件坏到读不出谱数时（matches=None）同样会被交出去。
+            # 所以这里只记录原因，让流程落到重新转换。
+            #
+            # 这里刻意**不再调用** _verify_against_source：既然结论是不复用，
+            # 那次比对既改变不了结果，又要为 Thermo 白跑一次 msaccess。
+            # 重新转换后会用新产物做一次真正的核对。
+            reuse_blocker = (
+                "目标路径上的 mzML 没有可用的来源 sidecar，无法确认它属于本次的源数据"
             )
-            verification = check.get("verification", {})
-            if isinstance(verification, dict) and verification.get("matches") is False:
-                reuse_blocker = (
-                    "缓存 mzML 的谱图数"
-                    f"（{verification.get('actualScans')}）与厂商侧的"
-                    f"（{verification.get('expectedScans')}）不一致"
-                )
-            else:
-                return {
-                    "status": "reused",
-                    "mzmlPath": str(output_path),
-                    "sizeMb": round(output_path.stat().st_size / (1024 * 1024), 2),
-                    "elapsedS": 0.0,
-                    "msconvertPath": str(executable),
-                    "filters": [],
-                    "message": "已存在同名 mzML，直接复用；需要重转请传 overwrite=true。",
-                    **check,
-                }
 
     ensure_dir(output_path.parent)
 
@@ -407,15 +549,32 @@ def convert_to_mzml(
             source_format,
             msconvert_path=msconvert_path,
             timeout_s=timeout_s,
+            narrowed_levels=keep_ms_levels,
         )
     )
+    if diverted_note is not None:
+        existing = result.get("warnings")
+        result["warnings"] = (
+            [diverted_note, *existing] if isinstance(existing, list) else [diverted_note]
+        )
+
     if reuse_blocker is not None:
         existing = result.get("warnings")
         note = f"未复用已有 mzML，已重新转换：{reuse_blocker}。"
         result["warnings"] = (
             [note, *existing] if isinstance(existing, list) else [note]
         )
-    _write_sidecar(output_path, source_path, result)
+
+    sidecar_error = _write_sidecar(output_path, source_path, result)
+    if sidecar_error is not None:
+        warning = (
+            "sidecar 写入失败，下一次调用无法确认这份 mzML 的归属、会重新转换："
+            f"{sidecar_error}"
+        )
+        existing = result.get("warnings")
+        result["warnings"] = (
+            [*existing, warning] if isinstance(existing, list) else [warning]
+        )
     return result
 
 
@@ -435,6 +594,7 @@ def _verify_against_source(
     strict: bool = True,
     msconvert_path: str | Path | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    narrowed_levels: str | None = None,
 ) -> dict[str, object]:
     """用厂商侧的谱图数核对转换结果。
 
@@ -442,6 +602,10 @@ def _verify_against_source(
     :param strict: True 时，谱图数**少于**厂商侧基准按「转换被截断」直接报错；
         多于基准只告警（不同工具对扫描与谱图的计数口径可能不同）。
         False 时一律只告警，用于判断缓存是否还能用。
+    :param narrowed_levels: 本次请求用谱表过滤器只保留了这些级数（int_set）。
+        它会让谱数**有意**变少，所以比对口径要跟着变：有逐级基准时按请求的
+        级数比对；没有逐级基准时**降级为一条写明原因的警告**——既不误报成
+        "转换被截断"，也不把"没核对"说成"通过"。
     :returns: 含 ``verification`` 与 ``warnings`` 的字段。
     """
 
@@ -461,25 +625,64 @@ def _verify_against_source(
         "byMsLevel": baseline.get("byMsLevel"),
     }
 
+    empty_product: str | None = None
+
     if expected_scans is None:
         warnings.append("厂商侧没有提供可用的谱图数，无法核对转换是否完整。")
     elif actual_scans is None:
         warnings.append("无法读取 mzML 的谱图数，未做完整性校验。")
     else:
-        verification["matches"] = expected_scans == actual_scans
-        if actual_scans < expected_scans:
-            message = (
-                f"谱图数不一致：厂商侧为 {expected_scans}，"
-                f"mzML 里只有 {actual_scans} 张谱图，转换被截断了。"
+        comparison = expected_scans
+        unverifiable: str | None = None
+
+        if narrowed_levels is not None:
+            subset = _expected_for_levels(baseline.get("byMsLevel"), narrowed_levels)
+            if subset is None:
+                unverifiable = (
+                    f"已按 msLevel={narrowed_levels} 只保留部分级数"
+                    f"（厂商侧总谱数 {expected_scans}，mzML 里 {actual_scans} 张），"
+                    "厂商侧没有逐级基准，未做完整性核对。"
+                )
+            else:
+                comparison = subset
+                verification["expectedScans"] = subset
+                verification["expectedScansAllLevels"] = expected_scans
+                verification["narrowedLevels"] = narrowed_levels
+                if subset == 0:
+                    # 基准里有这份数据、但里面**没有**你请求的级数：产物必然是空 mzML。
+                    # 实测本机一份 Thermo .raw 的基准是 {'1': 42}（全是 MS1），
+                    # 此时传 keepMsLevels=2 会得到一个没有任何谱的文件。
+                    # 0 == 0 在数字上"对得上"，所以必须单独说出来。
+                    empty_product = (
+                        f"厂商侧的逐级基准里没有你请求保留的级数"
+                        f"（msLevel={narrowed_levels}，基准：{baseline.get('byMsLevel')}）："
+                        "这次转换的产物里没有任何谱。请检查 keepMsLevels 是否写错，"
+                        "或这份数据本来就没有该级数。"
+                    )
+
+        if unverifiable is not None:
+            # 无法验证 ≠ 通过：既不报 ok，也不报截断。
+            verification["checked"] = False
+            verification["matches"] = None
+            warnings.append(unverifiable)
+        else:
+            verification["matches"] = comparison == actual_scans
+            if actual_scans < comparison:
+                message = (
+                    f"谱图数不一致：厂商侧为 {comparison}，"
+                    f"mzML 里只有 {actual_scans} 张谱图，转换被截断了。"
+                )
+                if strict:
+                    raise MsError("INCOMPLETE_CONVERSION", message)
+                warnings.append(message)
+            elif actual_scans > comparison:
+                warnings.append(
+                    f"mzML 的谱图数（{actual_scans}）多于厂商侧的 {comparison}；"
+                    "通常是计数口径不同，请留意。"
             )
-            if strict:
-                raise MsError("INCOMPLETE_CONVERSION", message)
-            warnings.append(message)
-        elif actual_scans > expected_scans:
-            warnings.append(
-                f"mzML 的谱图数（{actual_scans}）多于厂商侧的 {expected_scans}；"
-                "通常是计数口径不同，请留意。"
-            )
+
+    if empty_product is not None:
+        warnings.append(empty_product)
 
     rt_start = baseline.get("rtStartMin")
     rt_end = baseline.get("rtEndMin")
@@ -585,8 +788,12 @@ def count_spectra(mzml_path: str | Path) -> int | None:
 
 def _write_sidecar(
     output_path: Path, source_path: Path, result: dict[str, object]
-) -> None:
-    """记录来源指纹，供下次判断能否复用。"""
+) -> str | None:
+    """记录来源指纹，供下次判断能否复用。
+
+    :returns: 失败原因；``None`` 表示写成功。写失败不再是"无所谓"：sidecar 是
+        复用判定的**身份凭据**，没有它下一次调用会判"无法确认归属"而重新转换。
+    """
 
     payload = {
         "source": _source_fingerprint(source_path),
@@ -607,9 +814,9 @@ def _write_sidecar(
         _sidecar_path(output_path).write_text(
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-    except OSError:
-        # sidecar 只是缓存优化，写不进去不影响本次转换结果。
-        pass
+    except OSError as error:
+        return str(error)
+    return None
 
 
 def ensure_mzml(
@@ -628,30 +835,40 @@ def ensure_mzml(
     """
 
     source_path = Path(source).expanduser()
-    suffix = source_path.suffix.lower()
 
-    # mzML 按扩展名直接放行：内容是否真的是 mzML 由读取层在打开时判定，
-    # 那里能给出比这里更准确的诊断（NOT_MZML 会带上文件头片段）。
-    if suffix in (".mzml", ".mzml.gz"):
-        if not source_path.is_file():
-            raise MsError("PATH_NOT_FOUND", f"找不到 mzML 文件：{source_path}")
-        return {
-            "status": "input-is-mzml",
-            "mzmlPath": str(source_path.resolve()),
-            "sizeMb": round(source_path.stat().st_size / (1024 * 1024), 2),
-            "elapsedS": 0.0,
-            "verification": {"checked": False, "reason": "输入本身就是 mzML。"},
-            "warnings": [],
-        }
+    # mzML 的判定走 formats.is_mzml_input：**扩展名或内容**任一成立。
+    # 名字是 mzML 时不在这一步验内容——那一步留给读取层的 open_reader，
+    # 它的 NOT_MZML 会带上文件头片段，诊断比这里准。
+    if is_mzml_input(source_path):
+        return _mzml_passthrough(source_path)
 
     if not source_path.exists():
         raise MsError("PATH_NOT_FOUND", f"找不到输入路径：{source_path}")
 
     source_format = detect_source_format(source_path)
+    if source_format.vendor == "mzml":
+        # 兜底：万一上面的内容判定与这里漂移，也按 mzML 走。
+        # 绝不产出"被识别为 mzML，当前不支持转换"这种自相矛盾的话。
+        return _mzml_passthrough(source_path)
     if not source_format.convertible:
         raise MsError("UNSUPPORTED_INPUT", unsupported_message(source_path, source_format))
 
     return convert_to_mzml(source_path, output_dir, **convert_options)  # type: ignore[arg-type]
+
+
+def _mzml_passthrough(source_path: Path) -> dict[str, object]:
+    """输入本身就是 mzML：不转换，直接回报。"""
+
+    if not source_path.is_file():
+        raise MsError("PATH_NOT_FOUND", f"找不到 mzML 文件：{source_path}")
+    return {
+        "status": "input-is-mzml",
+        "mzmlPath": str(source_path.resolve()),
+        "sizeMb": round(source_path.stat().st_size / (1024 * 1024), 2),
+        "elapsedS": 0.0,
+        "verification": {"checked": False, "reason": "输入本身就是 mzML。"},
+        "warnings": [],
+    }
 
 
 # 旧名字保留为别名：它原先只能处理 .d，现在实际支持的不止 .d。

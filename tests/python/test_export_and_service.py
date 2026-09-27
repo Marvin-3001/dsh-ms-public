@@ -191,16 +191,41 @@ class ProbeTests(unittest.TestCase):
             d_dir = make_fake_d(root, scans=87)
             out = root / "out"
             out.mkdir()
-            from ms_reader.converter import mzml_output_path
+            from ms_reader.converter import _write_sidecar, mzml_output_path
 
             cached = mzml_output_path(d_dir, out)
             cached.parent.mkdir(parents=True, exist_ok=True)
             cached.write_bytes(b"x" * (3 * 1024 * 1024))
+            # sidecar 是"这份 mzML 属于谁"的凭据：没有它，probe 会改道到带哈希的
+            # 路径并报 exists=False（见下一个用例）。
+            error = _write_sidecar(cached, d_dir, {"filters": [], "conversionFlags": []})
+            self.assertIsNone(error)
 
             result = MsService().probe(d_dir, output_dir=out)
 
         self.assertTrue(result["cachedMzml"]["exists"])
         self.assertGreater(result["cachedMzml"]["sizeMb"], 0)
+
+    def test_probe_does_not_claim_an_unowned_cache(self) -> None:
+        # P1-3 的 3b 在 probe 上的表现：无主文件不算本样品的缓存，
+        # 报告的路径是插件实际会写入的（带哈希的）那一个，原文件不动。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = make_fake_d(root, scans=87)
+            out = root / "out"
+            out.mkdir()
+            from ms_reader.converter import mzml_output_path
+
+            unowned = mzml_output_path(d_dir, out)
+            unowned.parent.mkdir(parents=True, exist_ok=True)
+            unowned.write_bytes(b"x" * 1024)
+
+            result = MsService().probe(d_dir, output_dir=out)
+            untouched = unowned.read_bytes()
+
+        self.assertFalse(result["cachedMzml"]["exists"])
+        self.assertNotEqual(Path(result["cachedMzml"]["path"]), unowned)
+        self.assertEqual(untouched, b"x" * 1024)
 
     def test_probe_on_a_missing_path_is_rejected(self) -> None:
         with self.assertRaises(MsError) as caught:

@@ -70,7 +70,14 @@ def _add_convert_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ms-level",
         default="1-",
-        help="峰检测应用的 ms level（msconvert 的 int_set；'1-' 表示所有水平）",
+        help="峰检测应用的 ms level（msconvert 的 int_set；'1-' 表示所有水平）。"
+        "它不筛选写出的谱：未覆盖的级数会以未质心化（profile）的形式留下",
+    )
+    parser.add_argument(
+        "--keep-ms-levels",
+        default=None,
+        help="只保留这些级数的谱（msconvert 的谱表过滤器，如 '2'）。"
+        "与 --ms-level 不是一回事：这个会真的丢掉谱，因而谱数会变少",
     )
     parser.add_argument(
         "--sim-as-spectra",
@@ -95,6 +102,7 @@ def _convert_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         "threshold_value": args.threshold_value,
         "threshold_orientation": args.threshold_orientation,
         "ms_level": args.ms_level,
+        "keep_ms_levels": args.keep_ms_levels,
         "sim_as_spectra": args.sim_as_spectra,
         "srm_as_spectra": args.srm_as_spectra,
         "msconvert_path": args.msconvert_path,

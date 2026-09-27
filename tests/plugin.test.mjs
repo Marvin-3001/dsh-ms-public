@@ -121,10 +121,22 @@ test('every tool that can convert exposes the same conversion knobs', () => {
   for (const tool of tools) {
     const shared = ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans']
     if (!shared.includes(tool.name)) continue
-    for (const knob of ['peakPicking', 'thresholdMode', 'thresholdValue', 'thresholdOrientation', 'msconvertPath', 'timeoutS']) {
+    for (const knob of ['peakPicking', 'thresholdMode', 'thresholdValue', 'thresholdOrientation', 'keepMsLevels', 'msconvertPath', 'timeoutS']) {
       assert.ok(knob in tool.parameters.properties, `${tool.name} is missing ${knob}`)
     }
   }
+})
+
+test('the schema distinguishes peak-picking levels from keeping levels', () => {
+  // msLevel 与 keepMsLevels 是两个不同的东西（一个决定质心化范围，一个真的丢掉谱）。
+  // 这条守着 schema 层的措辞：别把它们说成一回事，也别让哪个掉队。
+  const { tools } = registerPlugin()
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  const properties = byName.get('ms_convert').parameters.properties
+  assert.equal(properties.keepMsLevels.type, 'string')
+  assert.match(properties.msLevel.description, /does NOT decide which spectra are written/)
+  assert.match(properties.msLevel.description, /use keepMsLevels/)
+  assert.match(properties.keepMsLevels.description, /really removes spectra/)
 })
 
 test('render turns the real probe payload into readable text', () => {
@@ -157,6 +169,23 @@ test('render reports the conversion verification outcome', () => {
   const blocks = tool.output.render({ source: 'x.d' }, fixture('convert'))
   assert.match(blocks[0].text, /scans expected 87, found 87/)
   assert.match(blocks[0].text, /Converted to /)
+})
+
+test('render does not present an unchecked completeness as a shortfall', () => {
+  // keepMsLevels 让谱数有意变少（56 -> 45）时，标题若照旧写 "expected 56, found 45"，
+  // 读起来像转换被截断，与 warnings、verification.checked 自相矛盾。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_convert')
+  const blocks = tool.output.render({ source: 'x.d' }, {
+    status: 'converted',
+    mzmlPath: 'out.mzML',
+    sizeMb: 0.41,
+    elapsedS: 0.7,
+    verification: { checked: false, expectedScans: 56, actualScans: 45, matches: null },
+  })
+
+  assert.match(blocks[0].text, /completeness not checked/)
+  assert.doesNotMatch(blocks[0].text, /found 45/)
 })
 
 test('render distinguishes a reused mzML from a fresh conversion', () => {

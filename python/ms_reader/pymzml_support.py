@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import MsError
+from .formats import read_mzml_head
 
 
 def import_pymzml() -> Any:
@@ -30,12 +31,6 @@ def import_pymzml() -> Any:
     return pymzml
 
 
-# gzip 魔数：msconvert -z 产出的 mzML.gz 以此开头。
-_GZIP_MAGIC = b"\x1f\x8b"
-# 未压缩 mzML 的开头标记。
-_MZML_MARKERS = (b"<?xml", b"<mzML", b"<indexedmzML", b"<indexedmzml")
-
-
 def looks_like_mzml(path: Path) -> tuple[bool, str]:
     """粗略判断文件开头是否像 mzML。
 
@@ -44,21 +39,13 @@ def looks_like_mzml(path: Path) -> tuple[bool, str]:
     一直被锁住（WinError 32），后续删除或重写都会失败。
     所以对不像 mzML 的文件直接在这里挡住，不给它制造泄漏的机会。
 
+    判定本身委托给 :func:`ms_reader.formats.read_mzml_head`——"像不像 mzML"
+    在插件里只应有一处实现（原先这里与 ``formats`` 各写了一份标记集）。
+
     :returns: ``(是否像 mzML, 文件开头片段)``。
     """
 
-    try:
-        with path.open("rb") as handle:
-            head = handle.read(4096)
-    except OSError as error:
-        return False, f"无法读取文件：{error}"
-
-    if head.startswith(_GZIP_MAGIC):
-        return True, ""
-    lowered = head.lower()
-    if any(marker.lower() in lowered for marker in _MZML_MARKERS):
-        return True, ""
-    return False, head[:80].decode("utf-8", "replace").replace("\n", " ")
+    return read_mzml_head(path)
 
 
 def close_reader(reader: Any) -> None:

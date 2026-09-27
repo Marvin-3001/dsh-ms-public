@@ -53,7 +53,11 @@ def _convert_options(args: dict[str, Any]) -> dict[str, Any]:
         "threshold_orientation": _optional(args, "thresholdOrientation", str)
         or "most-intense",
         # msconvert 的 int_set；"1-" 是所有水平，也是 ProteoWizard 自己的默认写法。
+        # 注意它只决定**哪些级数被质心化**，不筛选写出的谱。
         "ms_level": _optional(args, "msLevel", str) or "1-",
+        # 谱表过滤器：**真正丢掉**其它级数的谱（与 ms_level 不是一回事）。
+        # 它会让谱数变少，完整性校验据此按级数比对或降级为警告。
+        "keep_ms_levels": _optional(args, "keepMsLevels", str),
         # Thermo 的 SIM/SRM 默认只写成色谱；这两个开关让它们变成谱图。
         "sim_as_spectra": bool(args.get("simAsSpectra", False)),
         "srm_as_spectra": bool(args.get("srmAsSpectra", False)),

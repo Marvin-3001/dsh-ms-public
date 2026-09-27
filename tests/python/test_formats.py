@@ -14,13 +14,79 @@ import _bootstrap  # noqa: F401
 
 from ms_reader.formats import (
     detect_source_format,
+    is_mzml_input,
     looks_like_mzml_file,
     looks_like_thermo_raw,
+    read_mzml_head,
     unsupported_message,
 )
 
 # 实测的 Thermo RAW 文件头：0x01A1 之后是 UTF-16LE 的 "Finnigan"。
 THERMO_HEAD = b"\x01\xa1" + "Finnigan".encode("utf-16-le") + b"\x00" * 128
+
+# 一份最小但内容确凿的 mzML（识别层只看文件头）。
+MZML_BODY = b'<?xml version="1.0"?><indexedmzML><mzML/></indexedmzML>'
+
+
+class IsMzmlInputTests(unittest.TestCase):
+    """``is_mzml_input`` 是插件里唯一的 mzML 入口判定：扩展名**或**内容。
+
+    这一条是 P1-2 的回归：过去只有扩展名，于是"内容是 mzML 但名字不是"
+    会被 formats 按内容认出来、又被分派层判成不支持，报出
+    "被识别为「mzML」，当前不支持读取"。
+    """
+
+    def test_extension_alone_is_enough_without_reading_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty.mzML"
+            empty.write_bytes(b"")  # 内容不是 mzML，但扩展名是
+
+            self.assertTrue(is_mzml_input(empty))
+
+    def test_content_alone_is_enough_without_the_extension(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unnamed = Path(tmp) / "some_spectrum_data"
+            unnamed.write_bytes(MZML_BODY)
+
+            self.assertTrue(is_mzml_input(unnamed))
+
+    def test_gzip_magic_counts_as_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gz = Path(tmp) / "run"
+            gz.write_bytes(b"\x1f\x8b" + b"\x00" * 32)
+
+            self.assertTrue(is_mzml_input(gz))
+
+    def test_neither_extension_nor_content_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "notes.txt"
+            other.write_text("hello", encoding="utf-8")
+
+            self.assertFalse(is_mzml_input(other))
+
+    def test_a_missing_path_with_an_mzml_name_is_still_mzml_input(self) -> None:
+        # 扩展名判定不要求文件存在（存在性由调用方另行报错），与旧行为一致。
+        self.assertTrue(is_mzml_input("Z:/nope/never.mzML"))
+
+    def test_the_head_reader_reports_a_snippet_when_it_does_not_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "notes"
+            other.write_text("not xml at all", encoding="utf-8")
+
+            plausible, head = read_mzml_head(other)
+
+        self.assertFalse(plausible)
+        self.assertIn("not xml", head)
+
+    def test_pymzml_support_delegates_to_the_single_implementation(self) -> None:
+        # 2d：判据只应有一处实现，读取层不得再抄一份标记集。
+        from ms_reader import pymzml_support
+
+        with tempfile.TemporaryDirectory() as tmp:
+            unnamed = Path(tmp) / "data"
+            unnamed.write_bytes(MZML_BODY)
+
+            self.assertEqual(pymzml_support.looks_like_mzml(unnamed), read_mzml_head(unnamed))
 
 
 def make_thermo_raw(path: Path) -> Path:

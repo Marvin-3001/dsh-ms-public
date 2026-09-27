@@ -1,0 +1,85 @@
+"""``ms_bridge.ops`` 的参数搬运测试。
+
+这一层只做"把工具参数翻成服务参数"这一件事，但它正是最容易**静默失效**的地方：
+JS 侧的键名是驼峰（``keepMsLevels``），服务侧是下划线（``keep_ms_levels``），
+拼错一个字母不会有任何报错，参数只会被**悄悄丢掉**。
+
+实测过的同类缺陷不止一次：``threshold_orientation`` 缺一项时 msconvert 会以
+退出码 0 静默不产出文件；缓存复用曾经忽略全部转换选项。所以这里逐个键都钉住。
+"""
+
+from __future__ import annotations
+
+import unittest
+from unittest.mock import patch
+
+import _bootstrap  # noqa: F401
+
+from ms_bridge import ops
+
+
+class ConvertOptionsTests(unittest.TestCase):
+    """``_convert_options`` 的键映射与默认值。"""
+
+    def test_the_spectrum_list_filter_reaches_the_service(self) -> None:
+        options = ops._convert_options({"keepMsLevels": "2"})
+
+        self.assertEqual(options["keep_ms_levels"], "2")
+
+    def test_omitting_it_means_no_filter(self) -> None:
+        # None（而不是 ""）才是"不筛级数"：空字符串会被 build_filter_args 拒掉。
+        self.assertIsNone(ops._convert_options({})["keep_ms_levels"])
+
+    def test_the_two_level_parameters_are_mapped_separately(self) -> None:
+        # msLevel 决定哪些级数被质心化，keepMsLevels 决定留下哪些谱——不能串味。
+        options = ops._convert_options({"msLevel": "1-", "keepMsLevels": "2"})
+
+        self.assertEqual(options["ms_level"], "1-")
+        self.assertEqual(options["keep_ms_levels"], "2")
+
+    def test_defaults_are_stable(self) -> None:
+        options = ops._convert_options({})
+
+        self.assertEqual(options["peak_picking"], "vendor")
+        self.assertEqual(options["ms_level"], "1-")
+        self.assertEqual(options["threshold_orientation"], "most-intense")
+        self.assertFalse(options["sim_as_spectra"])
+        self.assertFalse(options["srm_as_spectra"])
+
+    def test_a_wrong_type_is_rejected_rather_than_dropped(self) -> None:
+        from ms_reader.errors import MsError
+
+        with self.assertRaises(MsError) as caught:
+            ops._convert_options({"keepMsLevels": 2})  # 数字而不是字符串
+
+        self.assertEqual(caught.exception.code, "BAD_ARGUMENT_TYPE")
+
+
+class OpConvertTests(unittest.TestCase):
+    def test_op_convert_forwards_the_option_to_the_service(self) -> None:
+        captured: dict[str, object] = {}
+
+        class StubService:
+            def convert(self, source, **kwargs):
+                captured["source"] = source
+                captured.update(kwargs)
+                return {"status": "stub"}
+
+        with patch.object(ops, "_SERVICE", StubService()):
+            result = ops.op_convert({"source": "x.raw", "keepMsLevels": "2"})
+
+        self.assertEqual(result["status"], "stub")
+        self.assertEqual(captured["source"], "x.raw")
+        self.assertEqual(captured["keep_ms_levels"], "2")
+
+    def test_op_convert_still_requires_a_source(self) -> None:
+        from ms_reader.errors import MsError
+
+        with self.assertRaises(MsError) as caught:
+            ops.op_convert({})
+
+        self.assertEqual(caught.exception.code, "MISSING_ARGUMENT")
+
+
+if __name__ == "__main__":
+    unittest.main()

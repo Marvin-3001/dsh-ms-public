@@ -13,6 +13,10 @@ import _bootstrap  # noqa: F401
 from _fixtures import make_fake_d
 
 from ms_reader.converter import (
+    _expected_for_levels,
+    _int_set_matcher,
+    _sidecar_path,
+    _write_sidecar,
     build_filter_args,
     convert_d_to_mzml,
     convert_to_mzml,
@@ -21,6 +25,32 @@ from ms_reader.converter import (
     mzml_output_path,
 )
 from ms_reader.errors import MsError
+from ms_reader.pymzml_support import open_reader
+
+
+def seed_converted_cache(source: Path, out: Path, **options) -> Path:
+    """在 ``out`` 里造一份「就是本插件转出来的」缓存：mzML + 与其选项一致的 sidecar。
+
+    用**真实的** ``_write_sidecar`` 写，所以与插件的产出同构——含 ``source.mtime``，
+    因而被判定为"新鲜"。用于表达"缓存确实属于本样品"这一前提。
+    """
+
+    cached = mzml_output_path(source, out)
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(b"mzml")
+    error = _write_sidecar(
+        cached,
+        source,
+        {
+            "filters": build_filter_args(**options),
+            "conversionFlags": [],
+            "msconvertPath": "msconvert",
+            "sizeMb": 0.01,
+            "verification": {"checked": True, "matches": True},
+        },
+    )
+    assert error is None, error
+    return cached
 
 
 class BuildFilterArgsTests(unittest.TestCase):
@@ -175,14 +205,19 @@ class ConvertFailureTests(unittest.TestCase):
         self.assertIn("done", caught.exception.message)
 
     def test_nonzero_exit_is_reported_with_the_log_tail(self) -> None:
-        out = self.root / "out"
-        out.mkdir()
-        target = mzml_output_path(self.d_dir, out)
-        target.write_bytes(b"partial")
-        completed = subprocess.CompletedProcess([], 1, stdout="", stderr="boom")
+        # msconvert 确实写出了文件（否则会先报 CONVERT_NO_OUTPUT），
+        # 然后以非零退出码失败。让替身自己写文件，而不是事先放一个无主文件
+        # ——后者现在会被改道到带哈希的路径（见 UnownedCacheTests）。
+        def fake_run(command, **_kwargs):
+            out_dir = Path(command[command.index("-o") + 1])
+            name = command[command.index("--outfile") + 1]
+            (out_dir / name).write_bytes(b"partial")
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="boom")
 
-        with self.assertRaises(MsError) as caught:
-            self._run_with(completed)
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch("ms_reader.converter.subprocess.run", side_effect=fake_run):
+                with self.assertRaises(MsError) as caught:
+                    convert_d_to_mzml(self.d_dir, self.root / "out", overwrite=True)
 
         self.assertEqual(caught.exception.code, "CONVERT_FAILED")
         self.assertIn("boom", caught.exception.message)
@@ -359,14 +394,51 @@ class EnsureMzmlTests(unittest.TestCase):
             d_dir = make_fake_d(root, scans=5)
             out = root / "out"
             out.mkdir()
-            cached = mzml_output_path(d_dir, out)
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_bytes(b"mzml")
+            seed_converted_cache(d_dir, out)
 
             outcome = convert_d_to_mzml(d_dir, out)
 
         self.assertEqual(outcome["status"], "reused")
         self.assertEqual(outcome["elapsedS"], 0.0)
+
+    def test_an_extensionless_mzml_is_read_by_content_not_by_name(self) -> None:
+        # P1-2：内容是 mzML 而名字不是，过去会被判成"认出来了但不支持"。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unnamed = root / "some_spectrum_data"
+            unnamed.write_bytes(b'<?xml version="1.0"?><indexedmzML/>')
+
+            outcome = ensure_mzml(unnamed, root / "out")
+
+        self.assertEqual(outcome["status"], "input-is-mzml")
+        self.assertEqual(outcome["mzmlPath"], str(unnamed.resolve()))
+
+    def test_mzml_content_named_raw_is_treated_as_mzml(self) -> None:
+        # 反面：Thermo 与 Waters 都用 .raw，所以扩展名不能作准。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            misleading = root / "sample.raw"
+            misleading.write_bytes(b'<?xml version="1.0"?><indexedmzML/>')
+
+            outcome = ensure_mzml(misleading, root / "out")
+
+        self.assertEqual(outcome["status"], "input-is-mzml")
+
+    def test_a_file_named_mzml_but_not_mzml_is_still_rejected_when_read(self) -> None:
+        # 名为 .mzML 时有意**不**在这一步验内容（留给读取层，那里的诊断更准），
+        # 所以 ensure_mzml 只做放行；真正读它时必须被 NOT_MZML 挡住。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "looks_like.mzML"
+            fake.write_text("this is not xml at all", encoding="utf-8")
+
+            outcome = ensure_mzml(fake, root / "out")
+            self.assertEqual(outcome["status"], "input-is-mzml")
+
+            with self.assertRaises(MsError) as caught:
+                open_reader(fake)
+
+        self.assertEqual(caught.exception.code, "NOT_MZML")
 
 
 class ReuseOptionTests(unittest.TestCase):
@@ -465,6 +537,15 @@ class ReuseOptionTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "converted")
 
+    def test_keep_ms_levels_is_part_of_the_cache_signature(self) -> None:
+        # 新参数进了 build_filter_args，就自动进 filters，也就自动进缓存签名 P0-1 的比对。
+        self._seed_cache()
+
+        result = self._convert(keep_ms_levels="2")
+
+        self.assertEqual(result["status"], "converted")
+        self.assertIn("msLevel 2", result["filters"])
+
     def test_bad_filter_is_rejected_even_when_a_cache_exists(self) -> None:
         # 顺带收益：过滤器取值非法时当场报错，而不是被"缓存命中"掩盖。
         self._seed_cache()
@@ -473,6 +554,247 @@ class ReuseOptionTests(unittest.TestCase):
             self._convert(peak_picking="magic")
 
         self.assertEqual(caught.exception.code, "BAD_FILTER")
+
+
+class IntSetTests(unittest.TestCase):
+    """msconvert int_set 写法的解析：只用于"按级数核对"，认不出就退回 WARN。"""
+
+    def test_the_documented_forms_are_understood(self) -> None:
+        matcher = _int_set_matcher("2")
+        self.assertTrue(matcher(2))
+        self.assertFalse(matcher(1))
+
+        self.assertTrue(_int_set_matcher("1,2")(1))
+        self.assertTrue(_int_set_matcher("[1,3]")(3))
+        self.assertFalse(_int_set_matcher("[1,3]")(4))
+        # "2-" 是"2 及以上"
+        self.assertTrue(_int_set_matcher("2-")(2))
+        self.assertTrue(_int_set_matcher("2-")(9))
+        self.assertFalse(_int_set_matcher("2-")(1))
+
+    def test_an_unparsable_expression_yields_none(self) -> None:
+        for bogus in ("ms2", "-3", "abc", ""):
+            with self.subTest(bogus=bogus):
+                self.assertIsNone(_int_set_matcher(bogus))
+
+    def test_a_subset_is_summed_from_the_per_level_baseline(self) -> None:
+        baseline = {"1": 11, "2": 45}
+
+        self.assertEqual(_expected_for_levels(baseline, "2"), 45)
+        self.assertEqual(_expected_for_levels(baseline, "1,2"), 56)
+        self.assertEqual(_expected_for_levels(baseline, "2-"), 45)
+
+    def test_no_baseline_or_an_unreadable_key_yields_none(self) -> None:
+        self.assertIsNone(_expected_for_levels(None, "2"))
+        self.assertIsNone(_expected_for_levels({}, "2"))
+        self.assertIsNone(_expected_for_levels({"not-a-level": 3}, "2"))
+
+    def test_a_level_the_baseline_lacks_is_zero_not_unknown(self) -> None:
+        # 基准给了、只是里面没有你请求的级数：这是"知道会是 0"，不是"不知道"。
+        # 实测本机一份 Thermo .raw 的基准是 {'1': 42}（全是 MS1）。
+        self.assertEqual(_expected_for_levels({"1": 11, "2": 45}, "3"), 0)
+        self.assertEqual(_expected_for_levels({"1": 42}, "2"), 0)
+
+
+class KeepMsLevelsTests(unittest.TestCase):
+    """1b：真正"只保留某些级数"的谱表过滤器，以及它对完整性校验的影响。
+
+    实测对照（同一份真实 ``.d``，本机 msconvert）：
+
+    * 默认 ``peakPicking vendor msLevel=1-`` → 56 张，逐级 ``{1: 11, 2: 45}``；
+    * ``peakPicking vendor msLevel=2`` → **仍是 56 张**，``{1: 11, 2: 45}``，
+      体积 0.67 MB → 23.57 MB（MS1 未被质心化）；
+    * ``peakPicking vendor msLevel=1-`` + ``--filter "msLevel 2"`` → **45 张**，``{2: 45}``。
+
+    所以"只保留 MS2"必须走谱表过滤器；而谱数变少会让"与厂商侧总数比对"失效，
+    这正是本类后四个用例覆盖的降级规则。
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.raw = self.root / "sample.raw"
+        self.raw.write_bytes(b"\x01\xa1" + "Finnigan".encode("utf-16-le") + b"\x00" * 128)
+        self.out = self.root / "out"
+        self.out.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _fake_msconvert(command, **_kwargs):
+        out_dir = Path(command[command.index("-o") + 1])
+        name = command[command.index("--outfile") + 1]
+        (out_dir / name).write_bytes(b'<?xml version="1.0"?><indexedmzML/>')
+        return subprocess.CompletedProcess(command, 0, stdout="done", stderr="")
+
+    def _convert(self, *, actual_scans: int, expected: int = 56, by_ms_level=None, **options):
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch("ms_reader.converter.subprocess.run", side_effect=self._fake_msconvert):
+                with patch(
+                    "ms_reader.converter.read_spectrum_table",
+                    return_value={"spectrumCount": expected, "byMsLevel": by_ms_level},
+                ):
+                    with patch("ms_reader.converter.count_spectra", return_value=actual_scans):
+                        return convert_to_mzml(self.raw, self.out, overwrite=True, **options)
+
+    def test_the_spectrum_list_filter_comes_after_peak_picking(self) -> None:
+        result = self._convert(actual_scans=45, keep_ms_levels="2")
+
+        filters = [item for item in result["filters"] if item != "--filter"]
+        self.assertTrue(filters[0].startswith("peakPicking"), filters)
+        # msconvert 要求 vendor 质心化位于过滤器链首位，所以谱表过滤器必须在它之后。
+        self.assertLess(
+            filters.index("peakPicking vendor msLevel=1-"), filters.index("msLevel 2")
+        )
+
+    def test_without_a_per_level_baseline_it_is_unverified_not_truncated(self) -> None:
+        # 安捷伦只报总数（byMsLevel=None）。谱数变少是**要求**的结果，
+        # 既不能报成"转换被截断"，也不能说成"通过"。
+        result = self._convert(actual_scans=45, expected=56, keep_ms_levels="2")
+
+        self.assertEqual(result["status"], "converted")
+        self.assertFalse(result["verification"]["checked"])
+        self.assertIsNone(result["verification"]["matches"])
+        self.assertTrue(
+            any("未做完整性核对" in item for item in result["warnings"]),
+            result["warnings"],
+        )
+
+    def test_a_per_level_baseline_is_used_when_the_vendor_provides_one(self) -> None:
+        result = self._convert(
+            actual_scans=45, expected=56, by_ms_level={"1": 11, "2": 45}, keep_ms_levels="2"
+        )
+
+        self.assertEqual(result["verification"]["expectedScans"], 45)
+        self.assertEqual(result["verification"]["expectedScansAllLevels"], 56)
+        self.assertTrue(result["verification"]["checked"])
+        self.assertTrue(result["verification"]["matches"])
+
+    def test_a_real_shortfall_is_still_an_error(self) -> None:
+        # 降级只针对"没有逐级基准"；有基准时少了谱仍然要报截断。
+        with self.assertRaises(MsError) as caught:
+            self._convert(
+                actual_scans=40, expected=56, by_ms_level={"1": 11, "2": 45}, keep_ms_levels="2"
+            )
+
+        self.assertEqual(caught.exception.code, "INCOMPLETE_CONVERSION")
+
+    def test_a_level_the_source_lacks_is_reported_as_an_empty_product(self) -> None:
+        # 实测场景：本机一份 Thermo .raw 的逐级基准是 {'1': 42}（全是 MS1）。
+        # 传 keepMsLevels=2 会得到一个**没有任何谱**的 mzML——数字上 0 == 0 对得上，
+        # 所以必须单独报出来，不能让它静默通过。
+        result = self._convert(
+            actual_scans=0, expected=42, by_ms_level={"1": 42}, keep_ms_levels="2"
+        )
+
+        self.assertEqual(result["verification"]["expectedScans"], 0)
+        self.assertTrue(result["verification"]["matches"])  # 0 == 0，数字上没错
+        self.assertTrue(
+            any("没有任何谱" in item for item in result["warnings"]), result["warnings"]
+        )
+
+    def test_a_bad_int_set_is_rejected_before_msconvert_runs(self) -> None:
+        for bogus in ("ms2", "", "  ", "abc"):
+            with self.subTest(bogus=bogus):
+                with self.assertRaises(MsError) as caught:
+                    build_filter_args(keep_ms_levels=bogus)
+                self.assertEqual(caught.exception.code, "BAD_FILTER")
+
+    def test_omitting_the_parameter_keeps_every_level(self) -> None:
+        args = build_filter_args()
+
+        self.assertNotIn("msLevel 2", args)
+        self.assertEqual(args[1], "peakPicking vendor msLevel=1-")
+
+
+class UnownedCacheTests(unittest.TestCase):
+    """P1-3（3a/3b/3d）：目标路径上的 mzML 没有可用 sidecar 时，不复用、也不覆盖。
+
+    实测（``本地验证记录``）：同一采集方法的两次运行谱数相同
+    （本机 56 == 56），于是"谱数相等就复用"会把 A 样品的 mzML 当成 B 样品的
+    缓存交出去；缓存文件坏到读不出谱数时（``matches=None``）同样会被交出去。
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.out = self.root / "out"
+        self.out.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _fake_msconvert(command, **_kwargs):
+        out_dir = Path(command[command.index("-o") + 1])
+        name = command[command.index("--outfile") + 1]
+        (out_dir / name).write_bytes(b"fresh")
+        return subprocess.CompletedProcess(command, 0, stdout="done", stderr="")
+
+    def _convert(self, source: Path, **options):
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch("ms_reader.converter.subprocess.run", side_effect=self._fake_msconvert):
+                return convert_to_mzml(source, self.out, **options)
+
+    def test_an_unowned_cache_is_not_reused(self) -> None:
+        d_dir = make_fake_d(self.root, scans=5)
+        cached = mzml_output_path(d_dir, self.out)
+        cached.write_bytes(b"AAA-someone-elses")
+
+        result = self._convert(d_dir)
+
+        self.assertEqual(result["status"], "converted")
+        self.assertTrue(
+            any("sidecar" in item for item in result["warnings"]), result["warnings"]
+        )
+
+    def test_the_unowned_file_is_neither_used_nor_overwritten(self) -> None:
+        d_dir = make_fake_d(self.root, scans=5)
+        cached = mzml_output_path(d_dir, self.out)
+        cached.write_bytes(b"AAA-someone-elses")
+
+        result = self._convert(d_dir)
+
+        self.assertNotEqual(Path(str(result["mzmlPath"])), cached)
+        self.assertEqual(cached.read_bytes(), b"AAA-someone-elses")
+        self.assertTrue(Path(str(result["mzmlPath"])).is_file())
+
+    def test_a_corrupt_sidecar_also_counts_as_unowned(self) -> None:
+        d_dir = make_fake_d(self.root, scans=5)
+        cached = mzml_output_path(d_dir, self.out)
+        cached.write_bytes(b"AAA-someone-elses")
+        _sidecar_path(cached).write_text("{ this is not json", encoding="utf-8")
+
+        result = self._convert(d_dir)
+
+        self.assertEqual(result["status"], "converted")
+        self.assertEqual(cached.read_bytes(), b"AAA-someone-elses")
+
+    def test_an_owned_fresh_cache_is_still_reused(self) -> None:
+        d_dir = make_fake_d(self.root, scans=5)
+        seed_converted_cache(d_dir, self.out)
+
+        result = convert_to_mzml(d_dir, self.out)
+
+        self.assertEqual(result["status"], "reused")
+
+    def test_a_failed_sidecar_write_is_reported(self) -> None:
+        # 3d：sidecar 是复用判定的身份凭据，写失败不能再静默。
+        d_dir = make_fake_d(self.root, scans=5)
+
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch("ms_reader.converter.subprocess.run", side_effect=self._fake_msconvert):
+                with patch(
+                    "ms_reader.converter._write_sidecar", return_value="disk full"
+                ):
+                    result = convert_to_mzml(d_dir, self.out)
+
+        self.assertTrue(
+            any("sidecar 写入失败" in item for item in result["warnings"]),
+            result["warnings"],
+        )
+        self.assertIn("disk full", " ".join(str(item) for item in result["warnings"]))
 
 
 if __name__ == "__main__":

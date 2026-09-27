@@ -23,7 +23,7 @@ from .converter import (
 from .d_metadata import read_d_metadata
 from .errors import MsError
 from .export import write_scans_csv, write_spectrum_csv, write_tic_csv
-from .formats import detect_source_format, unsupported_message
+from .formats import detect_source_format, is_mzml_input, unsupported_message
 from .mzml_reader import (
     MzmlCache,
     compare_tic_sources,
@@ -75,10 +75,15 @@ def _query_digest(payload: dict[str, object]) -> str:
 
 
 def _is_mzml(path: Path) -> bool:
-    """判断输入是不是 mzML。"""
+    """判断输入是不是 mzML。
 
-    name = path.name.lower()
-    return name.endswith(".mzml") or name.endswith(".mzml.gz")
+    委托给 :func:`ms_reader.formats.is_mzml_input`（**扩展名或内容**任一成立）。
+    这里曾经是纯扩展名判断，于是"内容是 mzML 但名字不是"的输入会被
+    formats 按内容认出来、又被这里判成不支持，最后报出一句
+    "被识别为「mzML」，当前不支持读取"。
+    """
+
+    return is_mzml_input(path)
 
 
 class MsService:
@@ -154,6 +159,11 @@ class MsService:
             metadata = self._thermo_metadata(
                 source_path, msconvert_path=msconvert_path, timeout_s=timeout_s
             )
+        elif source_format.vendor == "mzml":
+            # 兜底：万一上面的 _is_mzml 与这里的内容判定漂移，也按 mzML 读。
+            # 绝不产出"被识别为 mzML，当前不支持读取"这种自相矛盾的话。
+            handle = self.cache.get(source_path)
+            return summarize_mzml(handle, deep=deep)
         else:
             raise MsError(
                 "UNSUPPORTED_INPUT",
