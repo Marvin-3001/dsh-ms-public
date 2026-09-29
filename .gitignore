@@ -1,7 +1,10 @@
 # 插件专用虚拟环境（含 pymzML）。随仓库目录存在，但绝不入库。
 .venv/
 
-# 转换产物与派生 CSV。插件默认输出目录就是 python/output。
+# 转换产物与派生 CSV。默认落在调用方会话工作区（<workspace>/output/dsh-ms），不在仓库里；
+# 但部署把 outputDir 钉进仓库时要挡住，所以两条都留：统一布局的 output/，
+# 以及迁移前遗留在插件根下的 output/（里面的产物仍可复现历史记录，不要入库）。
+output/
 output/
 
 # 本地构建与离线 staging（例如 pip download 出来的 wheelhouse）

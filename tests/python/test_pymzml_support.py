@@ -101,14 +101,22 @@ class OpenReaderTests(unittest.TestCase):
 
 
 def _first_existing_product() -> Path:
-    """真实 mzML 的位置：插件默认输出目录优先，其次插件目录上一层的 output。
+    """真实 mzML 的位置：先找统一布局 ``output/dsh-ms``，再找迁移前的 ``output``。
 
-    部署可以把 outputDir 指到仓库之外（本机就是这样），所以两个位置都认；
-    都不存在时返回默认位置，调用方据此 skip。
+    统一布局下插件把产物写到 ``<会话工作区>/output/dsh-ms``；worker 自己的默认则是
+    ``<plugin>/python/output/dsh-ms``。两个位置都认，另外两个旧位置也认 ——
+    老工作区里 ``output`` 还有数据，找不到就白白 skip，而 mzML 读取路径的
+    覆盖面正是靠这个用例撑着的。都不存在时返回首选位置，调用方据此 skip。
     """
     name = "sample.mzML"
     here = Path(__file__).resolve()
-    candidates = (here.parents[2] / "python" / "output", here.parents[3] / "output")
+    candidates = (
+        here.parents[2] / "python" / "output" / "dsh-ms",   # worker 自己的默认
+        here.parents[2] / "output" / "dsh-ms",              # 插件目录下的统一布局
+        here.parents[3] / "output" / "dsh-ms",              # 会话工作区的统一布局
+        here.parents[2] / "output",                    # 迁移前：插件目录内
+        here.parents[3] / "output",                    # 迁移前：会话工作区
+    )
     for directory in candidates:
         if (directory / name).is_file():
             return directory / name

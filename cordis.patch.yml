@@ -11,7 +11,7 @@
 #       graceMs: 5000
 #       requestTimeoutMs: 2400000
 #       pythonPath: <plugin>/.venv/Scripts/python.exe
-#       outputDir: <somewhere outside the checkout>/output
+#       outputDir: <somewhere outside the checkout>/output/dsh-ms
 #
 # A patch replaces this whole `config` block, so a deployment that overrides the
 # row must restate every key it still wants.
@@ -29,6 +29,12 @@
         # ships inside this package (<plugin>/.venv), falling back to `python` on
         # PATH. Pin it only when the interpreter lives somewhere else.
         #
-        # outputDir is omitted on purpose as well; the default is
-        # <current working directory>/output, and the resident worker runs
-        # with its working directory set to <plugin>/python.
+        # outputDir is omitted on purpose as well. Inside a session the tool layer resolves it
+        # to <session workspace>/output/dsh-ms — the unified layout shared with the sibling
+        # plugins, each under its own name in the workspace's output/ root. Outside a session
+        # the worker falls back to <its working directory>/output/dsh-ms, and the resident
+        # worker runs with its working directory set to <plugin>/python.
+        #
+        # Pin outputDir at THIS plugin's level (`<somewhere>/output/dsh-ms`), not at the shared
+        # `output/` root: the value you give IS this plugin's artifact root, and pointing it at
+        # the root would drop the plugin name and mix its files with dsh-nist's and dsh-gate's.

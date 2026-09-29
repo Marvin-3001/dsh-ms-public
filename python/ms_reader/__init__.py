@@ -52,7 +52,7 @@ from .mzml_reader import (
 )
 from .msaccess import clear_cache as clear_msaccess_cache
 from .msaccess import read_run_summary, read_spectrum_table
-from .paths import derived_dir, resolve_output_dir
+from .paths import default_output_dir, derived_dir, resolve_output_dir
 from .proteowizard import find_msaccess
 from .service import MsService
 
@@ -67,6 +67,7 @@ __all__ = [
     "convert_d_to_mzml",
     "convert_to_mzml",
     "count_spectra",
+    "default_output_dir",
     "derived_dir",
     "detect_source_format",
     "ensure_mzml",

@@ -1,9 +1,13 @@
 """输出目录与路径约定。
 
-约定（与使用者的选择保持一致）：
+约定（三个插件共用一套布局）：
 
-* mzML 与派生 CSV 一律写到 ``<output_dir>``；未显式给出时用
-  ``<当前工作目录>/output``。
+* 一律写到 ``<会话工作区>/output/<插件名>/``：``output/`` 是一个工作区里所有插件产物的
+  总根，每个插件在它下面有自己的同名子目录，``dsh-ms`` 用 ``output/dsh-ms``。
+  会话工作区由 JS 层解析并作为 ``outputDir`` 显式传下来，所以本模块把拿到的值**当作最终目录**，
+  不再往下加任何一层。
+* 未显式给出 ``outputDir`` 时（只可能发生在"这次调用不属于任何会话"），用
+  ``<当前工作目录>/output/dsh-ms``。
 * 每个源数据在 ``<output_dir>/<源名>_<路径摘要>/`` 下有自己的派生文件目录。
   目录名里的摘要不是装饰：**它才是身份**，见 :func:`derived_dir`。
 """
@@ -14,21 +18,37 @@ import hashlib
 from pathlib import Path
 import re
 
-DEFAULT_OUTPUT_DIR_NAME = "output"
+#: 工作区里所有插件产物的总根名。三个插件共用，各自在它下面占一个子目录。
+DEFAULT_OUTPUT_ROOT_NAME = "output"
+
+#: 本插件在输出根下的目录名，与插件包名、工具名前缀一致。
+PLUGIN_OUTPUT_SUBDIR = "dsh-ms"
 
 # Windows 文件名里不允许出现的字符；安捷伦样品名里常有空格与加号，一并压平。
 _UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
+def default_output_dir() -> Path:
+    """无 ``outputDir`` 时的默认位置：``<当前工作目录>/output/dsh-ms``。
+
+    只覆盖"这次调用不属于任何会话"这一档（例如直接用 CLI 驱动 worker）。
+    会话内调用时 JS 层总会把 ``<会话工作区>/output/dsh-ms`` 显式传下来。
+    """
+
+    return (Path.cwd() / DEFAULT_OUTPUT_ROOT_NAME / PLUGIN_OUTPUT_SUBDIR).resolve()
+
+
 def resolve_output_dir(output_dir: str | Path | None) -> Path:
     """把输出目录参数解析成绝对路径。
 
-    :param output_dir: 用户给的目录；None 表示用当前工作目录下的默认目录。
+    传进来的值就是**本插件的产物根**，原样使用，不再追加插件名或其他层级。
+
+    :param output_dir: 用户/JS 层给的目录；None 或空表示用 :func:`default_output_dir`。
     :returns: 绝对路径（不保证已存在）。
     """
 
     if output_dir is None or str(output_dir).strip() == "":
-        return (Path.cwd() / DEFAULT_OUTPUT_DIR_NAME).resolve()
+        return default_output_dir()
     return Path(output_dir).expanduser().resolve()
 
 

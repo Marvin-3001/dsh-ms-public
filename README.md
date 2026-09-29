@@ -86,7 +86,7 @@ wheel，此时应重装后**重新冻结整个清单**，而不是逐行改版�
 - id: ms
   config:
     pythonPath: <本仓库目录>/.venv/Scripts/python.exe
-    outputDir: <某个在仓库之外的目录>/output
+    outputDir: <某个在仓库之外的目录>/output/dsh-ms
 ```
 
 **注意：profile 里的 patch 会整块替换该行的 `config`，所以要把仍然需要的键都写全。**
@@ -94,7 +94,7 @@ wheel，此时应重装后**重新冻结整个清单**，而不是逐行改版�
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `pythonPath` | 自动探测 `<plugin>/.venv` | 必须装有 pymzML；**显式给出且路径不存在时装配阶段直接报错**。自动探测还会向上找一级 `<plugin>/../.dsh-ms-venv`（兼容 venv 移入包内之前的旧布局），都没有则退回 PATH 上的 `python`，并记一条日志 |
-| `outputDir` | 调用方会话工作区的 `output` 子目录 | 见下 |
+| `outputDir` | 调用方会话工作区的 `output/dsh-ms` | 见下 |
 | `msconvertPath` | 空 | 显式指定 msconvert；留空则依次查 `MSCONVERT_PATH`、`PATH`、ProteoWizard 安装目录（`%LOCALAPPDATA%\Apps`、`Program Files`、`Program Files (x86)`） |
 | `graceMs` | `5000` | 终止 Python worker 进程树的宽限期 |
 | `requestTimeoutMs` | `2400000` | 单次请求上限，刻意大于 msconvert 自身的 1800 s 超时 |
@@ -102,15 +102,21 @@ wheel，此时应重装后**重新冻结整个清单**，而不是逐行改版�
 `outputDir` 的取值优先级，共**四档**：
 
 ```
-工具调用传入的参数  >  profile 里固定的值  >  调用方会话的工作区  >  worker 自己的工作目录
+工具调用传入的参数  >  profile 里固定的值  >  <会话工作区>/output/dsh-ms  >  worker 工作目录下的 output/dsh-ms
 ```
 
-所以默认情况下，在哪个工作区发起对话，转换产物就落在哪个工作区的 `output` 下；
-传相对路径时按会话工作区解析。每个工具也都能接收 `outputDir` 参数临时改写。
+**统一布局。** 一个工作区里所有插件的产物共用**一个总根** `<会话工作区>/output/`，每个插件在它下面
+占一个与插件同名的子目录：本插件是 `output/dsh-ms`，`dsh-nist` 与 `dsh-gate` 分别是
+`output/dsh-nist`、`output/dsh-gate`。所以默认情况下，在哪个工作区发起对话，转换产物就落在哪个
+工作区的 `output/dsh-ms/` 下。
+
+传进来的 `outputDir`（无论来自参数、profile 还是会话工作区）**就是本插件的产物根**：插件不会再
+往下加一层自己的名字，也不会去猜别的插件的目录。传相对路径时按会话工作区解析。
+每个工具也都能接收 `outputDir` 参数临时改写。
 
 **第四档只在"这次调用不属于任何会话"时才生效**（例如直接驱动 Python worker）。此时插件不发送
 `outputDir`，由 Python 侧取 `Path.cwd()`，而 worker 是以 `<plugin>/python` 为工作目录启动的，
-于是落到 `<plugin>/python/output`。正常在会话里调用不会走到这一档。
+于是落到 `<plugin>/python/output/dsh-ms`。正常在会话里调用不会走到这一档。
 
 `msconvert` 相关的参数（`peakPicking`、`msLevel`、`keepMsLevels`、`thresholdMode`/`thresholdValue`/`thresholdOrientation`、
 `simAsSpectra`、`srmAsSpectra`、`timeoutS`）是逐次调用的工具参数，不在这里配置。
@@ -194,13 +200,14 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
 ## 输出布局
 
 ```
-output/
-├─ <上一级目录名>_<文件名>.mzML          # 转换产物
-├─ <同名>.mzML.source.json               # 来源指纹：路径、mtime、体积、格式、过滤器、校验结论
-└─ <mzML 文件名不含扩展名>/               # 该 mzML 的派生 CSV
-   ├─ tic_<来源>_<查询签名>.csv
-   ├─ spectrum_rt<保留时间>min_<mode>_<查询签名>.csv
-   └─ scans_<查询签名>.csv
+<会话工作区>/output/                              # 一个工作区里所有插件产物的总根
+└─ dsh-ms/                                       # 本插件的目录（dsh-nist / dsh-gate 各占一个同级目录）
+   ├─ <上一级目录名>_<文件名>.mzML                # 转换产物
+   ├─ <同名>.mzML.source.json                    # 来源指纹：路径、mtime、体积、格式、过滤器、校验结论
+   └─ <mzML 文件名不含扩展名>_<路径摘要>/          # 该 mzML 的派生 CSV
+      ├─ tic_<来源>_<查询签名>.csv
+      ├─ spectrum_rt<保留时间>min_<mode>_<查询签名>.csv
+      └─ scans_<查询签名>.csv
 ```
 
 **文件名里的两个"签名"是身份，不是装饰。**
@@ -227,7 +234,7 @@ output/
 
 ## 排错
 
-**为什么我手工放在 `output/` 里的 mzML 没被复用？**
+**为什么我手工放在 `output/dsh-ms/` 里的 mzML 没被复用？**
 那份文件旁边没有本插件写的 sidecar（或它记录的是别的源数据），所以插件**无法确认它属于这次的源**。
 同一采集方法的两次运行谱图数**天然相同**，按"谱数相等"判定会把另一个样品的数据当作本样品的
 缓存交出去，而且返回 `status: "reused"`、`verification.matches: true`，看不出异常。现在的做法是

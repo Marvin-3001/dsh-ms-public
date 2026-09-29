@@ -316,8 +316,8 @@ test('converted output defaults to the calling session workspace, not the plugin
   for (const call of bridge.calls) {
     assert.equal(
       call.args.outputDir,
-      join(WORKSPACE, 'output'),
-      `${call.op} must write into the session workspace`,
+      join(WORKSPACE, 'output', 'dsh-ms'),
+      `${call.op} must write into the session workspace, under output/dsh-ms`,
     )
   }
 })

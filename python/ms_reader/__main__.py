@@ -46,7 +46,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--output-dir",
         default=None,
-        help="mzML 与派生 CSV 的输出目录；默认 <当前目录>/output",
+        help="mzML 与派生 CSV 的输出目录；默认 <当前目录>/output/dsh-ms",
     )
 
 

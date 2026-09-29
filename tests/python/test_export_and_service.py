@@ -16,7 +16,7 @@ from _fixtures import make_fake_d
 from ms_reader.errors import MsError
 from ms_reader.export import write_scans_csv, write_spectrum_csv, write_tic_csv
 from ms_reader.mzml_reader import MzmlHandle
-from ms_reader.paths import derived_dir, resolve_output_dir, safe_name
+from ms_reader.paths import default_output_dir, derived_dir, resolve_output_dir, safe_name
 from ms_reader.service import MsService
 
 
@@ -135,8 +135,13 @@ class ExportTests(unittest.TestCase):
 
 
 class PathTests(unittest.TestCase):
-    def test_default_output_dir_is_under_the_working_directory(self) -> None:
-        self.assertEqual(resolve_output_dir(None), (Path.cwd() / "output").resolve())
+    def test_default_output_dir_is_this_plugin_directory_under_output(self) -> None:
+        # 工作区里所有插件的产物共用一个 output/ 总根，各自占它下面的同名子目录；
+        # 本插件是 output/dsh-ms。这一档只在"调用不属于任何会话"时生效。
+        self.assertEqual(
+            resolve_output_dir(None), (Path.cwd() / "output" / "dsh-ms").resolve()
+        )
+        self.assertEqual(default_output_dir(), (Path.cwd() / "output" / "dsh-ms").resolve())
 
     def test_explicit_output_dir_becomes_absolute(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

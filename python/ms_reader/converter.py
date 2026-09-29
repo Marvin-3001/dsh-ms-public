@@ -356,7 +356,7 @@ def convert_to_mzml(
     """把厂商原始数据转换成 mzML，并校验结果。
 
     :param source: 安捷伦 ``.d`` 目录或 Thermo ``.raw`` 文件。
-    :param output_dir: 输出目录；None 表示 ``<cwd>/output``。
+    :param output_dir: 输出目录（本插件的产物根）；None 表示 ``<cwd>/output/dsh-ms``。
     :param peak_picking: ``vendor``（厂商 DLL 质心化）或 ``cwt``（ProteoWizard 小波算法）。
     :param threshold_mode: ``absolute``/``relative``，可选。
     :param threshold_value: 阈值，需与 mode 同时给出。
