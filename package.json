@@ -10,10 +10,11 @@
     "lib",
     "cordis.patch.yml",
     "python",
-    "tools",
     "!python/**/__pycache__",
     "!python/**/*.pyc",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "requirements.txt"
   ],
   "dsh": {
     "bundle": {

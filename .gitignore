@@ -4,7 +4,7 @@
 # 转换产物与派生 CSV。插件默认输出目录就是 python/output。
 output/
 
-# 离线安装时用 tools/build_wheelhouse.py 重建出来的 wheelhouse
+# 本地构建与离线 staging（例如 pip download 出来的 wheelhouse）
 build/
 
 # Python
