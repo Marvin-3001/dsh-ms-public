@@ -105,8 +105,11 @@ def _first_existing_product() -> Path:
 
     统一布局下插件把产物写到 ``<会话工作区>/output/dsh-ms``；worker 自己的默认则是
     ``<plugin>/python/output/dsh-ms``。两个位置都认，另外两个旧位置也认 ——
-    老工作区里 ``output`` 还有数据，找不到就白白 skip，而 mzML 读取路径的
-    覆盖面正是靠这个用例撑着的。都不存在时返回首选位置，调用方据此 skip。
+    找不到就白白 skip，而 mzML 读取路径的覆盖面正是靠这个用例撑着的。
+    都不存在时返回首选位置，调用方据此 skip。
+
+    **（2026-10）后两个候选是空钩子**：迁移前的 ``output`` 已被清理，
+    它们永远命中不了。留着是为了让"旧工作区里还有产物"的情况仍然可用，代价为零。
     """
     name = "sample.mzML"
     here = Path(__file__).resolve()

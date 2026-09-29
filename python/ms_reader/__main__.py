@@ -42,7 +42,10 @@ def _dump(payload: dict[str, Any]) -> None:
 def _add_common(parser: argparse.ArgumentParser) -> None:
     """加上所有子命令共用的参数。"""
 
-    parser.add_argument("source", help="安捷伦 .d 目录或 .mzML 文件")
+    parser.add_argument(
+        "source",
+        help="安捷伦 .d 目录、Thermo .raw 文件，或 .mzML 文件（按内容识别，不看后缀）",
+    )
     parser.add_argument(
         "--output-dir",
         default=None,
