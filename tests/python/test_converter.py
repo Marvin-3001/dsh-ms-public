@@ -125,12 +125,12 @@ class OutputNamingTests(unittest.TestCase):
     def test_name_includes_parent_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            source = root / "2000-01-01" / "sample.d"
+            source = root / "run1" / "sample.d"
             source.mkdir(parents=True)
 
             target = mzml_output_path(source, root / "out")
 
-        self.assertEqual(target.name, "sample.mzML")
+        self.assertEqual(target.name, "run1_sample.mzML")
 
     def test_existing_foreign_mzml_does_not_get_overwritten(self) -> None:
         # 只有「上一级目录名 + 文件名」都相同时才会真的撞名，所以这里用两个
@@ -139,8 +139,8 @@ class OutputNamingTests(unittest.TestCase):
             root = Path(tmp)
             out = root / "out"
             out.mkdir()
-            first = root / "run-a" / "2000-01-01" / "sample.d"
-            second = root / "run-b" / "2000-01-01" / "sample.d"
+            first = root / "run-a" / "run1" / "sample.d"
+            second = root / "run-b" / "run1" / "sample.d"
             first.mkdir(parents=True)
             second.mkdir(parents=True)
 
@@ -156,15 +156,15 @@ class OutputNamingTests(unittest.TestCase):
             target_second = mzml_output_path(second, out)
 
         self.assertNotEqual(target_first, target_second)
-        self.assertEqual(target_first.name, "sample.mzML")
-        self.assertTrue(target_second.name.startswith("sample_"), target_second.name)
+        self.assertEqual(target_first.name, "run1_sample.mzML")
+        self.assertTrue(target_second.name.startswith("run1_sample_"), target_second.name)
 
     def test_same_source_keeps_its_plain_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "out"
             out.mkdir()
-            source = root / "2000-01-01" / "sample.d"
+            source = root / "run1" / "sample.d"
             source.mkdir(parents=True)
 
             target = mzml_output_path(source, out)
@@ -525,7 +525,7 @@ class ReuseOptionTests(unittest.TestCase):
         self.assertIn("threshold absolute 500 most-intense", result["filters"])
 
     def test_a_sidecar_without_recorded_options_is_not_reused(self) -> None:
-        # 更早版本写的 sidecar 没有这两个字段：不确定就不复用（无法验证 ≠ 通过）。
+        # sidecar 缺少这两个字段时：不确定就不复用（无法验证 ≠ 通过）。
         seeded = self._seed_cache()
         sidecar = Path(str(seeded["mzmlPath"]) + ".source.json")
         payload = json.loads(sidecar.read_text(encoding="utf-8"))

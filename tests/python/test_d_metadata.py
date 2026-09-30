@@ -39,13 +39,13 @@ class DMetadataTests(unittest.TestCase):
         self.assertEqual(metadata["warnings"], [])
 
     def test_collects_only_known_sample_fields(self) -> None:
-        d_dir = make_fake_d(self.root, sample="Sample3")
+        d_dir = make_fake_d(self.root, sample="sample")
 
         metadata = read_d_metadata(d_dir)
 
         sample = metadata["sample"]
-        self.assertEqual(sample["Sample Name"], "Sample3")
-        self.assertEqual(sample["Sample Position"], "P2-A3")
+        self.assertEqual(sample["Sample Name"], "sample")
+        self.assertEqual(sample["Sample Position"], "P1-A1")
         self.assertNotIn("Ignored Field", sample)
 
     def test_sums_scans_across_time_segments(self) -> None:

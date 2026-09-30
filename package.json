@@ -2,8 +2,16 @@
   "name": "dsh-ms",
   "version": "0.1.0",
   "private": true,
-  "description": "Agilent .d to mzML conversion, TIC extraction, and per-retention-time spectrum reading for the DeepSeek Harness",
+  "description": "Vendor mass-spectrometry raw data to mzML: conversion, TIC extraction, and per-retention-time spectrum reading for the DeepSeek Harness",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Marvin-3001/dsh-ms-public.git"
+  },
+  "homepage": "https://github.com/Marvin-3001/dsh-ms-public#readme",
+  "bugs": {
+    "url": "https://github.com/Marvin-3001/dsh-ms-public/issues"
+  },
   "type": "module",
   "main": "lib/index.js",
   "files": [
@@ -22,7 +30,9 @@
     }
   },
   "scripts": {
-    "test:python": ".venv\\Scripts\\python.exe -m unittest discover -s tests/python -p \"test_*.py\""
+    "test": "npm run test:python && npm run test:node",
+    "test:python": ".venv\\Scripts\\python.exe -m unittest discover -s tests/python -p \"test_*.py\"",
+    "test:node": "node tests/plugin.test.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

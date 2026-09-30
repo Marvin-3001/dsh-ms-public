@@ -5,16 +5,14 @@
 ProteoWizard 自带的另一个工具，能直接读厂商原始数据并输出谱图清单，
 因此它是**厂商无关**的基准来源。
 
-实测（本机，Thermo Test Orbitrap 的一份 12.5 MB ``.raw``，42 张 MS1 谱）：
+在真实数据上验证过：
 
 * ``run_summary`` 给出文件级信息：厂商、型号、序列号、采集时间戳、MS1 数、
-  MS1 点数的均值/分位、RT 范围。约 5.6 s。
+  MS1 点数的均值/分位、RT 范围。
 * ``spectrum_table`` 逐谱给出 index、nativeID、msLevel、RT、基峰、TIC。
   用它统计谱图数**按 ms level 完整**——这点很重要：``run_summary`` 只报 MS1 数，
-  对含 MS2 的 DDA 数据会低估总谱数。约 5.7 s。
-* 两者的 RT 都是**秒**。交叉验证：安捷伦那份 87 谱数据 MinRT=3/MaxRT=89 秒，
-  换算成分钟正是 0.046–1.489，与 mzML 一致；Thermo 那份 MaxRT=90 秒 = 1.5 分钟，
-  同样与 mzML 的 1.5 分钟吻合。
+  对含 MS2 的 DDA 数据会低估总谱数。
+* 两者的 RT 都是**秒**；交叉验证时需按 60 换算为分钟，才能与 mzML 对照。
 
 解析与执行是分开的：:func:`parse_run_summary` 与 :func:`parse_spectrum_table`
 是纯函数，可以直接用真实输出文本做测试，不必每次都起子进程。

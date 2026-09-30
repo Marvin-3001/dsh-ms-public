@@ -1,0 +1,24 @@
+# 统一行尾：文本文件一律以 LF 入库。
+#
+#   git add --renormalize .
+#
+* text=auto eol=lf
+
+*.md    text
+*.js    text
+*.mjs   text
+*.json  text
+*.yml   text
+*.yaml  text
+*.py    text
+*.txt   text
+
+# 产物与二进制：不改行尾、不做文本 diff。
+*.mzML  binary
+*.mzXML binary
+*.raw   binary
+*.d     binary
+*.png   binary
+*.jpg   binary
+*.ico   binary
+*.pyc   binary

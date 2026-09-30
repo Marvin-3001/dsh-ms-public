@@ -41,7 +41,7 @@ from .pymzml_support import close_reader, open_reader
 # msconvert 过滤器的合法取值：越界的取值会导致静默失败，所以先校验。
 #
 # 本机 msconvert 的帮助明确写 PickerType 只能是 "cwt" 或 "vendor"；
-# "true" 是旧版的布尔式写法，保留它只为兼容既有调用，不推荐新用。
+# "true" 是 msconvert 的布尔式写法，同样接受——新调用请写 "vendor" 或 "cwt"。
 _PEAK_PICKING_CHOICES = ("vendor", "cwt", "true")
 _THRESHOLD_MODES = ("absolute", "relative")
 _THRESHOLD_ORIENTATIONS = ("most-intense", "least-intense")
@@ -161,7 +161,7 @@ def build_filter_args(
 
     :param peak_picking: ``vendor`` 用厂商 DLL 的质心化（须置于过滤器链首位），
         ``cwt`` 用 ProteoWizard 自己的小波算法（不依赖厂商 DLL）。
-        本机帮助写明 PickerType 只能是这两个；``true`` 是旧版布尔式写法，仅为兼容保留。
+        本机帮助写明 PickerType 只能是这两个；``true`` 是布尔式同义写法，同样接受。
     :param threshold_mode: ``absolute``/``relative``；None 表示不做阈值过滤。
     :param threshold_value: 阈值大小，必须与 mode 同时给出。
     :param threshold_orientation: ``most-intense`` 或 ``least-intense``。
@@ -871,5 +871,5 @@ def _mzml_passthrough(source_path: Path) -> dict[str, object]:
     }
 
 
-# 旧名字保留为别名：它原先只能处理 .d，现在实际支持的不止 .d。
+# 别名，不推荐新调用：名字来自它只处理 .d 的年代，而它现在支持的不止 .d。
 convert_d_to_mzml = convert_to_mzml

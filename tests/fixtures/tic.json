@@ -1,6 +1,6 @@
 {
   "source": "chromatogram",
-  "mzmlPath": "C:\\data\\output\\sample.mzML",
+  "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
   "pointCount": 87,
   "rtStartMin": 0.046266666666666664,
   "rtEndMin": 1.4885,
@@ -44,10 +44,10 @@
     "ratio": 12.82,
     "note": "两种 TIC 来源不同源，数值可以相差很多，谁大谁小取决于数据本身，这里只回报两者的比值（ratio）。选择哪一条取决于用途：与仪器界面比对用 chromatogram，与谱图峰表一致用 spectra。"
   },
-  "csvPath": "C:\\data\\output\\sample\\tic_chromatogram.csv",
+  "csvPath": "C:\\work\\out\\run1_sample\\tic_chromatogram.csv",
   "conversion": {
     "status": "reused",
-    "mzmlPath": "C:\\data\\output\\sample.mzML",
+    "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
     "elapsedS": 0.0,
     "verification": null
   }

@@ -153,8 +153,8 @@ class PathTests(unittest.TestCase):
         # 完全同名的 mzML；派生目录若只按名字归并，两份数据的 CSV 就会互相覆盖。
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            first = root / "run-a" / "2000-01-01" / "sample.d"
-            second = root / "run-b" / "2000-01-01" / "sample.d"
+            first = root / "run-a" / "run1" / "sample.d"
+            second = root / "run-b" / "run1" / "sample.d"
             first.mkdir(parents=True)
             second.mkdir(parents=True)
 

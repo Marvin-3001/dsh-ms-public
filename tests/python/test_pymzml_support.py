@@ -101,29 +101,30 @@ class OpenReaderTests(unittest.TestCase):
 
 
 def _first_existing_product() -> Path:
-    """真实 mzML 的位置：先找统一布局 ``output/dsh-ms``，再找迁移前的 ``output``。
+    """真实 mzML 的位置：环境变量 ``DSH_MS_LIVE_MZML`` 优先，其次是统一布局下的三个候选目录。
 
-    统一布局下插件把产物写到 ``<会话工作区>/output/dsh-ms``；worker 自己的默认则是
-    ``<plugin>/python/output/dsh-ms``。两个位置都认，另外两个旧位置也认 ——
+    插件把产物写到 ``<会话工作区>/output/dsh-ms``；worker 自己的默认则是
+    ``<plugin>/python/output/dsh-ms``。两个位置都认 ——
     找不到就白白 skip，而 mzML 读取路径的覆盖面正是靠这个用例撑着的。
-    都不存在时返回首选位置，调用方据此 skip。
-
-    **（2026-10）后两个候选是空钩子**：迁移前的 ``output`` 已被清理，
-    它们永远命中不了。留着是为了让"旧工作区里还有产物"的情况仍然可用，代价为零。
+    都不存在时返回首选目录下的占位路径，调用方据此 skip。
     """
-    name = "sample.mzML"
+    pinned = os.environ.get("DSH_MS_LIVE_MZML")
+    if pinned:
+        return Path(pinned).expanduser()
     here = Path(__file__).resolve()
-    candidates = (
+    directories = (
         here.parents[2] / "python" / "output" / "dsh-ms",   # worker 自己的默认
         here.parents[2] / "output" / "dsh-ms",              # 插件目录下的统一布局
         here.parents[3] / "output" / "dsh-ms",              # 会话工作区的统一布局
-        here.parents[2] / "output",                    # 迁移前：插件目录内
-        here.parents[3] / "output",                    # 迁移前：会话工作区
     )
-    for directory in candidates:
-        if (directory / name).is_file():
-            return directory / name
-    return candidates[0] / name
+    # 刻意不写死文件名：样品名属于采集者，不该进仓库。取目录里排序后的第一个 .mzML。
+    for directory in directories:
+        if not directory.is_dir():
+            continue
+        for candidate in sorted(directory.glob("*.mzML")):
+            if candidate.is_file():
+                return candidate
+    return directories[0] / "sample.mzML"
 
 
 class LiveFileTests(unittest.TestCase):
@@ -135,23 +136,52 @@ class LiveFileTests(unittest.TestCase):
         if not self.CANDIDATE.is_file():
             self.skipTest(f"缺少真实 mzML：{self.CANDIDATE}")
 
+        first_count = None
         for _ in range(3):
             reader = open_reader(self.CANDIDATE)
             try:
                 count = sum(1 for _ in reader)
             finally:
                 close_reader(reader)
-            self.assertEqual(count, 87)
+            if first_count is None:
+                first_count = count
+            # 真实产物没有固定谱数：断言的是"每次打开都读到同样的谱"。
+            self.assertEqual(count, first_count)
+        self.assertGreater(first_count, 0)
 
-        # 句柄确实释放了：Windows 上能成功改名说明没有被占用。
+        # 句柄确实释放了：能成功改名说明没有被占用。
         renamed = self.CANDIDATE.with_suffix(".lock-probe.mzML")
+        moved = False
         try:
             os.replace(self.CANDIDATE, renamed)
-            os.replace(renamed, self.CANDIDATE)
-            released = True
-        except PermissionError:  # pragma: no cover - 只有泄漏时才会走到
-            released = False
-        self.assertTrue(released, "文件仍被占用，说明读取后句柄没有释放")
+            moved = True
+        except PermissionError:
+            # 改名被拒有两种原因，必须分开：本插件没释放句柄，或这个环境本来就不许改名
+            # （受限沙箱就是后者）。用同目录下一个无关文件做对照再下结论。
+            if not self._renames_are_allowed():
+                self.skipTest("当前环境不允许在此目录改名，无法验证句柄是否释放")
+            self.fail("文件仍被占用，说明读取后句柄没有释放")
+        finally:
+            if moved:
+                os.replace(renamed, self.CANDIDATE)
+
+    def _renames_are_allowed(self) -> bool:
+        """同目录里能否写一个临时文件并改名——用来区分"句柄泄漏"与"环境不许改名"。"""
+
+        probe = self.CANDIDATE.with_name("dsh-ms-rename-probe.tmp")
+        moved = probe.with_name(probe.name + ".moved")
+        try:
+            probe.write_bytes(b"")
+            os.replace(probe, moved)
+            return True
+        except OSError:
+            return False
+        finally:
+            for leftover in (probe, moved):
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

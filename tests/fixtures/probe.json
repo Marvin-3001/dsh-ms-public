@@ -1,6 +1,6 @@
 {
   "kind": "agilent-d",
-  "path": "C:\\data\\2000-01-01\\sample.d",
+  "path": "C:\\data\\run1\\sample.d",
   "name": "sample.d",
   "scans": 87,
   "rtStartMin": 0.0462666666666667,
@@ -17,24 +17,24 @@
   "acqStatus": "complete",
   "instrument": "QTOF",
   "softwareVersion": "6200 series TOF/6500 series Q-TOF (11.0.221.1)",
-  "acquiredTime": "2000-01-01T00:00:00.4962379+08:00",
+  "acquiredTime": "2000-01-01T00:00:00.0000000+00:00",
   "measurementType": "unknown",
   "separationTechnique": "lc",
   "sample": {
-    "Sample Name": "Sample3",
-    "Sample Position": "P2-A3",
-    "Method": "C:\\data\\Methods\\method.m",
-    "Data File": "C:\\data\\2000-01-01\\sample.d"
+    "Sample Name": "sample",
+    "Sample Position": "P1-A1",
+    "Method": "C:\\data\\methods\\method.m",
+    "Data File": "C:\\data\\run1\\sample.d"
   },
   "hasProfileData": true,
   "hasPeakData": true,
   "sizeMb": 32.28,
-  "lastWriteTime": "2000-01-01T00:00:00+08:00",
+  "lastWriteTime": "2000-01-01T00:00:00+00:00",
   "warnings": [],
   "cachedMzml": {
-    "path": "C:\\data\\output\\sample.mzML",
+    "path": "C:\\work\\out\\run1_sample.mzML",
     "exists": true,
     "sizeMb": 7.1
   },
-  "outputDir": "C:\\data\\output"
+  "outputDir": "C:\\work\\out"
 }

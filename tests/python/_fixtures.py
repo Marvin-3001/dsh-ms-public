@@ -21,7 +21,7 @@ _MSTS = """<?xml version="1.0" encoding="utf-8"?>
 _CONTENTS = """<?xml version="1.0" encoding="UTF-8"?>
 <Contents>
   <Version>4</Version>
-  <AcquiredTime>2000-01-01T00:00:00.4962379+08:00</AcquiredTime>
+  <AcquiredTime>2000-01-01T00:00:00.0000000+00:00</AcquiredTime>
   <AcqStatus>{status}</AcqStatus>
   <InstrumentName>{instrument}</InstrumentName>
   <LockedMode>0</LockedMode>
@@ -42,7 +42,7 @@ _SAMPLE_INFO = """<?xml version="1.0"?>
   </Field>
   <Field>
     <Name>Sample Position</Name>
-    <Value>P2-A3</Value>
+    <Value>P1-A1</Value>
     <DataType>8</DataType>
   </Field>
   <Field>
@@ -64,7 +64,7 @@ def make_fake_d(
     acq_status: int = 2,
     duration: float = 129.73,
     instrument: str = "QTOF",
-    sample: str = "Sample3",
+    sample: str = "sample",
     with_profile: bool = True,
     with_peak: bool = True,
     with_msts: bool = True,

@@ -65,7 +65,7 @@ class IsMzmlInputTests(unittest.TestCase):
             self.assertFalse(is_mzml_input(other))
 
     def test_a_missing_path_with_an_mzml_name_is_still_mzml_input(self) -> None:
-        # 扩展名判定不要求文件存在（存在性由调用方另行报错），与旧行为一致。
+        # 扩展名判定不要求文件存在（存在性由调用方另行报错）。
         self.assertTrue(is_mzml_input("Z:/nope/never.mzML"))
 
     def test_the_head_reader_reports_a_snippet_when_it_does_not_match(self) -> None:
@@ -99,7 +99,7 @@ def make_thermo_raw(path: Path) -> Path:
 class ThermoDetectionTests(unittest.TestCase):
     def test_detects_thermo_by_magic_and_brand(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            raw = make_thermo_raw(Path(tmp) / "01.raw")
+            raw = make_thermo_raw(Path(tmp) / "sample.raw")
 
             detected = detect_source_format(raw)
 

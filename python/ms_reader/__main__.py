@@ -60,7 +60,7 @@ def _add_convert_options(parser: argparse.ArgumentParser) -> None:
         "--peak-picking",
         choices=("vendor", "cwt", "true"),
         default="vendor",
-        help="vendor=厂商 DLL 质心化；cwt=ProteoWizard 小波算法；true 是旧版写法",
+        help="vendor=厂商 DLL 质心化；cwt=ProteoWizard 小波算法；true=布尔式同义写法",
     )
     parser.add_argument("--threshold-mode", choices=("absolute", "relative"), default=None)
     parser.add_argument("--threshold-value", type=float, default=None)

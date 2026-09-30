@@ -1,5 +1,5 @@
 {
-  "mzmlPath": "C:\\data\\output\\sample.mzML",
+  "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
   "sampledScans": 9,
   "stride": 10,
   "scanCount": 87,
@@ -76,10 +76,10 @@
     }
   ],
   "recordsOmitted": 0,
-  "csvPath": "C:\\data\\output\\sample\\scans.csv",
+  "csvPath": "C:\\work\\out\\run1_sample\\scans.csv",
   "conversion": {
     "status": "reused",
-    "mzmlPath": "C:\\data\\output\\sample.mzML",
+    "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
     "elapsedS": 0.0,
     "verification": null
   }

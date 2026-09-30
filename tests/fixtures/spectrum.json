@@ -101,7 +101,7 @@
       50504.152344
     ]
   ],
-  "mzmlPath": "C:\\data\\output\\sample.mzML",
+  "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
   "filters": {
     "mzMin": 1500.0,
     "mzMax": 2100.0,
@@ -112,11 +112,11 @@
     "method": "sum",
     "toleranceDa": 0.01
   },
-  "csvPath": "C:\\data\\output\\sample\\spectrum_rt0.1134min.csv",
+  "csvPath": "C:\\work\\out\\run1_sample\\spectrum_rt0.1134min.csv",
   "omittedPeaks": 5980,
   "conversion": {
     "status": "reused",
-    "mzmlPath": "C:\\data\\output\\sample.mzML",
+    "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
     "elapsedS": 0.0,
     "verification": null
   }

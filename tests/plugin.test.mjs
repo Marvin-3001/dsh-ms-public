@@ -153,7 +153,7 @@ test('render summarizes a Thermo raw probe without confusing the two kinds', () 
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_probe')
   const value = fixture('probe_thermo')
-  const blocks = tool.output.render({ source: '01.raw' }, value)
+  const blocks = tool.output.render({ source: 'sample.raw' }, value)
 
   assert.match(blocks[0].text, /Test Orbitrap/)
   assert.match(blocks[0].text, /42 MS1 spectra/)
