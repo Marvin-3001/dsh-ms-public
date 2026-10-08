@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -153,8 +153,197 @@ def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
     return handle
 
 
-def _extract(spectrum: Any) -> tuple[np.ndarray, np.ndarray, int]:
-    """从 pymzML 谱对象里取出 m/z、强度与 ms level。"""
+# --------------------------------------------------------------------------
+# 逐谱元数据（母离子、电荷、碰撞能量、极性）
+# --------------------------------------------------------------------------
+
+#: 从 **precursor 元素内部**读的 CV accession。
+#:
+#: 检索范围必须限定在那个元素内，两个理由都是实测/源码读出来的：
+#:
+#: 1. 整谱检索会撞上 SRM/PRM 的 **product** isolation window —— 它用同一批 accession
+#:    （``MS:1000827`` 等），结果会取到产物离子的窗口；
+#: 2. pymzML 的 ``spectrum[...]`` 会把 ``value=""`` 变成 ``True``（`spec.py:672-673`），
+#:    于是"没给值"会被读成"是"，而本模块宁可报"没有这个信息"。
+_ISO_TARGET = "MS:1000827"          # isolation window target m/z
+_ISO_LOWER = "MS:1000828"           # isolation window lower offset
+_ISO_UPPER = "MS:1000829"           # isolation window upper offset
+_SELECTED_MZ = "MS:1000744"         # selected ion m/z
+_SELECTED_INTENSITY = "MS:1000042"  # selected ion intensity
+_CHARGE = "MS:1000041"              # charge state
+_COLLISION_ENERGY = "MS:1000045"    # collision energy
+_POSITIVE_SCAN = "MS:1000130"
+_NEGATIVE_SCAN = "MS:1000129"
+
+
+def _cv_values(element: Any, accession: str) -> list[str]:
+    """按 accession 取出某个元素**内部**的 cvParam 原始取值（可能为空）。"""
+
+    values: list[str] = []
+    iterator = getattr(element, "iter", None)
+    if not callable(iterator):
+        return values
+    try:
+        for node in iterator():
+            if not str(getattr(node, "tag", "")).endswith("cvParam"):
+                continue
+            if node.get("accession") != accession:
+                continue
+            text = node.get("value")
+            if text is not None:
+                values.append(str(text))
+    except Exception:  # noqa: BLE001 - 畸形 XML 不能中断整次读取
+        return values
+    return values
+
+
+def _as_float(value: object) -> float | None:
+    """把 CV 取值解析成浮点数；``""``、``None``、非数字都算"没有这个值"。"""
+
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _as_int(value: object) -> int | None:
+    number = _as_float(value)
+    return None if number is None else int(number)
+
+
+def _first_float(values: Sequence[str]) -> float | None:
+    for item in values:
+        number = _as_float(item)
+        if number is not None:
+            return number
+    return None
+
+
+def _polarity_of(spectrum_element: Any) -> str | None:
+    """谱级极性：正离子 / 负离子。一次遍历同时看两个 accession。"""
+
+    seen_positive = seen_negative = False
+    iterator = getattr(spectrum_element, "iter", None)
+    if not callable(iterator):
+        return None
+    try:
+        for node in iterator():
+            if not str(getattr(node, "tag", "")).endswith("cvParam"):
+                continue
+            accession = node.get("accession")
+            if accession == _POSITIVE_SCAN:
+                seen_positive = True
+            elif accession == _NEGATIVE_SCAN:
+                seen_negative = True
+    except Exception:  # noqa: BLE001
+        return None
+    if seen_positive:
+        return "positive"
+    if seen_negative:
+        return "negative"
+    return None
+
+
+def _precursor_of(spectrum: Any) -> dict[str, object] | None:
+    """一张谱的母离子信息；没有（MS1 / EI）就是 ``None``。
+
+    **只报文件里确实记了的字段，缺的键不出现**：空值与 0 是两件事，
+    而"母离子 m/z = 0"会被下游当成一个测出来的数。EI 的单同位素峰无法从峰表识别，
+    所以这里也不猜——MS1 没有 precursorList 就是 ``None``。
+
+    ``selectedIonList`` 有多项时（DIA / MSX）取**第一项**并附 ``selectedIonCount``：
+    不做平均，也不挑"最像的那个"。
+    """
+
+    try:
+        selected = getattr(spectrum, "selected_precursors", None) or []
+    except Exception:  # noqa: BLE001 - 畸形谱不能中断整次读取
+        return None
+    if not selected:
+        return None
+
+    entry = selected[0] if isinstance(selected[0], dict) else {}
+    element = entry.get("element")
+    if element is None:
+        return None
+
+    # pymzML 也从 selectedIon 里解析出 mz / i / charge，元素里读不到时用它兜底。
+    mz = _first_float(_cv_values(element, _SELECTED_MZ))
+    if mz is None:
+        mz = _first_float(_cv_values(element, _ISO_TARGET))
+    if mz is None:
+        mz = _as_float(entry.get("mz"))
+
+    intensity = _first_float(_cv_values(element, _SELECTED_INTENSITY))
+    if intensity is None:
+        intensity = _as_float(entry.get("i"))
+
+    charge = _as_int(_first_float(_cv_values(element, _CHARGE)))
+    if charge is None:
+        charge = _as_int(entry.get("charge"))
+
+    precursor: dict[str, object] = {}
+    if mz is not None:
+        precursor["mz"] = mz
+    if intensity is not None:
+        precursor["intensity"] = intensity
+    if charge is not None:
+        precursor["charge"] = charge
+    energy = _first_float(_cv_values(element, _COLLISION_ENERGY))
+    if energy is not None:
+        precursor["collisionEnergy"] = energy
+
+    window: dict[str, float] = {}
+    target = _first_float(_cv_values(element, _ISO_TARGET))
+    lower = _first_float(_cv_values(element, _ISO_LOWER))
+    upper = _first_float(_cv_values(element, _ISO_UPPER))
+    if target is not None:
+        window["targetMz"] = target
+    if lower is not None:
+        window["lowerOffset"] = lower
+    if upper is not None:
+        window["upperOffset"] = upper
+    if window:
+        precursor["isolationWindow"] = window
+
+    polarity = _polarity_of(getattr(spectrum, "element", None))
+    if polarity is not None:
+        precursor["polarity"] = polarity
+
+    if len(selected) > 1:
+        precursor["selectedIonCount"] = len(selected)
+    return precursor or None
+
+
+def _merge_precursors(
+    precursors: Sequence[dict[str, object] | None], warnings: list[str]
+) -> dict[str, object] | None:
+    """多张谱合并成一张时，母离子信息怎么归属。
+
+    单张谱直接用它的。``window`` 模式把窗口内每张谱合并起来，各谱的母离子未必相同；
+    取值不一致时**不报**并留下警告——挑一个代表合并谱，会让读者以为那是测出来的那一个。
+    """
+
+    present = [item for item in precursors if item]
+    if not present:
+        return None
+    first = present[0]
+    if all(item == first for item in present):
+        return first
+    warnings.append(
+        f"合并了 {len(precursors)} 张谱，它们的母离子信息不一致（{len(present)} 张有记录、"
+        "取值不同），因此没有给出 precursor；要逐谱母离子请用 ms_scans，或逐张读。"
+    )
+    return None
+
+
+def _extract(spectrum: Any) -> tuple[np.ndarray, np.ndarray, int, dict[str, object] | None]:
+    """从 pymzML 谱对象里取出 m/z、强度、ms level 与母离子信息。"""
 
     mz_values = np.asarray(spectrum.mz, dtype=float)
     intensity_values = np.asarray(spectrum.i, dtype=float)
@@ -167,13 +356,13 @@ def _extract(spectrum: Any) -> tuple[np.ndarray, np.ndarray, int]:
         level = int(spectrum.ms_level)
     except (AttributeError, TypeError, ValueError):
         level = 1
-    return mz_values, intensity_values, (level if level >= 1 else 1)
+    return mz_values, intensity_values, (level if level >= 1 else 1), _precursor_of(spectrum)
 
 
 def read_spectrum_by_index(
     handle: MzmlHandle, index: int
-) -> tuple[np.ndarray, np.ndarray, int]:
-    """按索引读取一张质谱。
+) -> tuple[np.ndarray, np.ndarray, int, dict[str, object] | None]:
+    """按索引读取一张质谱，连同它的母离子信息（没有就是 ``None``）。
 
     优先用 mzML 索引直接定位（实测约 1 ms）；文件没有索引时，
     退化为重新遍历一次文件，并在 handle 上留下告警。
@@ -261,7 +450,7 @@ def tic_from_spectra(
     sums = np.empty(handle.scan_count, dtype=float)
     empty_scans = 0
     for index in range(handle.scan_count):
-        mz_values, intensity_values, _ = read_spectrum_by_index(handle, index)
+        mz_values, intensity_values, _, _ = read_spectrum_by_index(handle, index)
         if mz_values.size == 0:
             empty_scans += 1
             sums[index] = 0.0
@@ -544,7 +733,7 @@ def select_scan(
     best_index = int(candidates[0])
     best_total = -1.0
     for index in candidates.tolist():
-        _, intensity_values, _ = read_spectrum_by_index(handle, index)
+        _, intensity_values, _, _ = read_spectrum_by_index(handle, index)
         total = float(intensity_values.sum()) if intensity_values.size else 0.0
         if total > best_total:
             best_total = total
@@ -584,11 +773,15 @@ def spectrum_at(
     mz_blocks: list[np.ndarray] = []
     intensity_blocks: list[np.ndarray] = []
     levels: list[int] = []
+    precursors: list[dict[str, object] | None] = []
     for index in indices:
-        mz_values, intensity_values, level = read_spectrum_by_index(handle, index)
+        mz_values, intensity_values, level, precursor = read_spectrum_by_index(
+            handle, index
+        )
         mz_blocks.append(mz_values)
         intensity_blocks.append(intensity_values)
         levels.append(level)
+        precursors.append(precursor)
 
     if mode == "window" and len(indices) > 1:
         mz_values, intensity_values = merge_spectra(
@@ -624,7 +817,7 @@ def spectrum_at(
         )
 
     used_rt = float(handle.retention_times[indices[len(indices) // 2]])
-    return {
+    result: dict[str, object] = {
         "requestedRetentionTimeMin": float(target_rt),
         "usedRetentionTimeMin": used_rt,
         "deltaRetentionTimeMin": float(used_rt - target_rt),
@@ -644,6 +837,12 @@ def spectrum_at(
         "mz": mz_values,
         "intensity": intensity_values,
     }
+    # 母离子信息：单张谱直接用它的；合并谱只在各谱取值一致时才给（见 _merge_precursors）。
+    # 文件没记录（MS1 / EI）时**整个键不出现**，不用 null 占位。
+    precursor = _merge_precursors(precursors, warnings)
+    if precursor is not None:
+        result["precursor"] = precursor
+    return result
 
 
 def top_peaks(
@@ -709,7 +908,7 @@ def scan_overview(
     records: list[dict[str, object]] = []
     empty_scans = 0
     for index in range(0, handle.scan_count, stride):
-        mz_values, intensity_values, _ = read_spectrum_by_index(handle, index)
+        mz_values, intensity_values, _, precursor = read_spectrum_by_index(handle, index)
         mask = np.isfinite(mz_values) & np.isfinite(intensity_values)
         if mz_min is not None:
             mask &= mz_values >= mz_min
@@ -719,15 +918,18 @@ def scan_overview(
         peak_count = int(selected.size)
         if mz_values.size == 0:
             empty_scans += 1
-        records.append(
-            {
-                "scanIndex": index,
-                "retentionTimeMin": round(float(handle.retention_times[index]), 6),
-                "msLevel": int(handle.ms_levels[index]),
-                "peakCount": peak_count,
-                "tic": float(selected.sum()) if peak_count else 0.0,
-            }
-        )
+        record: dict[str, object] = {
+            "scanIndex": index,
+            "retentionTimeMin": round(float(handle.retention_times[index]), 6),
+            "msLevel": int(handle.ms_levels[index]),
+            "peakCount": peak_count,
+            "tic": float(selected.sum()) if peak_count else 0.0,
+        }
+        # 每张谱都只有一个母离子信息，不存在合并歧义。文件没记录就整键省略，
+        # 落盘时对应单元格为空——空表示"没有这项信息"，不是 0。
+        if precursor is not None:
+            record["precursor"] = precursor
+        records.append(record)
 
     warnings = list(handle.warnings)
     if empty_scans:

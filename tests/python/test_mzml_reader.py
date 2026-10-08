@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
 import numpy as np
 
@@ -13,6 +14,7 @@ import _bootstrap  # noqa: F401
 from ms_reader.errors import MsError
 from ms_reader.mzml_reader import (
     MzmlHandle,
+    _precursor_of,
     merge_spectra,
     nearest_index,
     prepare_spectrum,
@@ -204,7 +206,7 @@ class SelectScanTests(unittest.TestCase):
         totals = {0: 10.0, 1: 99.0, 2: 50.0, 3: 5.0}
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([totals[index]]), 1
+            return np.array([100.0]), np.array([totals[index]]), 1, None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             indices, _ = select_scan(handle, 1.005, mode="apex", window_min=0.05)
@@ -234,13 +236,16 @@ class SelectScanTests(unittest.TestCase):
 
 
 class SpectrumAtTests(unittest.TestCase):
-    def _spectrum(self, _handle: MzmlHandle, index: int) -> tuple[np.ndarray, np.ndarray, int]:
+    def _spectrum(
+        self, _handle: MzmlHandle, index: int
+    ) -> tuple[np.ndarray, np.ndarray, int, None]:
         if index == 0:
-            return np.asarray([]), np.asarray([]), 1
+            return np.asarray([]), np.asarray([]), 1, None
         return (
             np.array([120.0, 150.0, 200.0, 480.0]),
             np.array([10.0, 40.0, 5.0, 1.0]),
             1,
+            None,
         )
 
     def test_summary_reports_base_peak_and_top_peaks(self) -> None:
@@ -291,7 +296,7 @@ class SpectrumAtTests(unittest.TestCase):
         handle = make_handle((1.0, 1.01, 1.02))
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([float(index + 1)]), 1
+            return np.array([100.0]), np.array([float(index + 1)]), 1, None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             raw = spectrum_at(handle, 1.01, mode="window", window_min=0.02)
@@ -321,7 +326,7 @@ class ScanOverviewTests(unittest.TestCase):
 
         def fake_read(_handle, index):
             sizes = [0, 2, 5]
-            return np.arange(sizes[index], dtype=float), np.ones(sizes[index]), 1
+            return np.arange(sizes[index], dtype=float), np.ones(sizes[index]), 1, None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             overview = scan_overview(handle)
@@ -335,7 +340,7 @@ class ScanOverviewTests(unittest.TestCase):
         handle = make_handle(tuple(float(i) for i in range(10)))
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([1.0]), 1
+            return np.array([100.0]), np.array([1.0]), 1, None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             overview = scan_overview(handle, stride=5)
@@ -348,6 +353,183 @@ class ScanOverviewTests(unittest.TestCase):
     def test_bad_stride_is_rejected(self) -> None:
         with self.assertRaises(MsError):
             scan_overview(make_handle(), stride=0)
+
+
+class PrecursorTests(unittest.TestCase):
+    """逐谱元数据的抽取规则（不打开真实文件）。
+
+    XML 取自本机一份真实 DDA mzML 的 MS2 precursor 元素（值原样保留），
+    所以形状不是编出来的：isolationWindow 只有 target、没有上下偏移，
+    activation 里有一个 ``value=""`` 的 beam-type CID，然后是 collision energy。
+    """
+
+    #: 真实形状：target = selectedIon = 144.982498168945，charge 1，强度 1.0257944e7，CE 0.0。
+    DDA_PRECURSOR = (
+        "<precursor>"
+        '<isolationWindow><cvParam accession="MS:1000827" name="isolation window target m/z" '
+        'value="144.982498168945"/></isolationWindow>'
+        '<selectedIonList count="1"><selectedIon>'
+        '<cvParam accession="MS:1000744" name="selected ion m/z" value="144.982498168945"/>'
+        '<cvParam accession="MS:1000041" name="charge state" value="1"/>'
+        '<cvParam accession="MS:1000042" name="peak intensity" value="1.0257944e07"/>'
+        "</selectedIon></selectedIonList>"
+        "<activation>"
+        '<cvParam accession="MS:1000422" name="beam-type collision-induced dissociation" value=""/>'
+        '<cvParam accession="MS:1000045" name="collision energy" value="0.0"/>'
+        "</activation>"
+        "</precursor>"
+    )
+
+    def _spectrum(self, selected, spectrum_xml: str = "<spectrum/>"):
+        """按 pymzML 的形状造一张假谱：``selected_precursors`` 是 list[dict]。"""
+
+        class Fake:
+            def __init__(self) -> None:
+                self.element = ET.fromstring(spectrum_xml)
+                self._selected = [
+                    {"mz": mz, "element": ET.fromstring(xml)} for mz, xml in selected
+                ]
+
+            @property
+            def selected_precursors(self):
+                return self._selected
+
+        return Fake()
+
+    def test_reads_the_precursor_of_a_real_dda_spectrum(self) -> None:
+        precursor = _precursor_of(self._spectrum([(144.982498168945, self.DDA_PRECURSOR)]))
+
+        assert precursor is not None
+        self.assertAlmostEqual(precursor["mz"], 144.982498168945)
+        self.assertAlmostEqual(precursor["intensity"], 1.0257944e07)
+        self.assertEqual(precursor["charge"], 1)
+        self.assertEqual(precursor["collisionEnergy"], 0.0)
+        # 本文件没有上下偏移，所以只出现 target —— 缺的键不该被补成 0。
+        self.assertEqual(precursor["isolationWindow"], {"targetMz": 144.982498168945})
+        self.assertNotIn("selectedIonCount", precursor)
+
+    def test_polarity_is_read_from_the_spectrum_element_by_presence(self) -> None:
+        # 真文件里 "positive scan" 的 value 就是空串：它的**存在**才是断言，
+        # 所以极性按 accession 是否出现判断，不套"空值即缺失"那条规则。
+        spectrum_xml = (
+            "<spectrum>"
+            '<cvParam accession="MS:1000130" name="positive scan" value=""/>'
+            "</spectrum>"
+        )
+        precursor = _precursor_of(
+            self._spectrum([(144.98, self.DDA_PRECURSOR)], spectrum_xml=spectrum_xml)
+        )
+
+        assert precursor is not None
+        self.assertEqual(precursor["polarity"], "positive")
+
+    def test_an_ms1_spectrum_has_no_precursor_at_all(self) -> None:
+        self.assertIsNone(_precursor_of(self._spectrum([])))
+
+    def test_an_empty_cv_value_is_absent_not_true_and_not_zero(self) -> None:
+        xml = (
+            "<precursor>"
+            '<selectedIonList count="1"><selectedIon>'
+            '<cvParam accession="MS:1000744" value="500.0"/>'
+            '<cvParam accession="MS:1000041" value=""/>'
+            "</selectedIon></selectedIonList>"
+            '<activation><cvParam accession="MS:1000045" value=""/></activation>'
+            "</precursor>"
+        )
+        precursor = _precursor_of(self._spectrum([(500.0, xml)]))
+
+        assert precursor is not None
+        self.assertAlmostEqual(precursor["mz"], 500.0)
+        # `value=""` 是"没给值"。pymzML 的 spectrum[...] 会把它读成 True，
+        # 于是"没记录电荷"变成"电荷是 1" —— 这里必须是个不出现的键。
+        self.assertNotIn("charge", precursor)
+        self.assertNotIn("collisionEnergy", precursor)
+
+    def test_multiple_selected_ions_take_the_first_and_report_the_count(self) -> None:
+        second = self.DDA_PRECURSOR.replace("144.982498168945", "288.0")
+        precursor = _precursor_of(
+            self._spectrum([(144.982498168945, self.DDA_PRECURSOR), (288.0, second)])
+        )
+
+        assert precursor is not None
+        self.assertAlmostEqual(precursor["mz"], 144.982498168945)
+        self.assertEqual(precursor["selectedIonCount"], 2)
+
+    def test_the_product_isolation_window_of_an_srm_scan_is_never_used(self) -> None:
+        # SRM/PRM 的 product 用**同一批 accession**（MS:1000827）。若改成整谱检索，
+        # 这里会取到 200.0 —— 产物离子的窗口，而不是母离子。
+        precursor_xml = (
+            "<precursor>"
+            '<isolationWindow><cvParam accession="MS:1000827" value="500.0"/></isolationWindow>'
+            "</precursor>"
+        )
+        spectrum_xml = (
+            "<spectrum><productList><product>"
+            '<isolationWindow><cvParam accession="MS:1000827" value="200.0"/></isolationWindow>'
+            "</product></productList></spectrum>"
+        )
+        precursor = _precursor_of(
+            self._spectrum([(500.0, precursor_xml)], spectrum_xml=spectrum_xml)
+        )
+
+        assert precursor is not None
+        self.assertAlmostEqual(precursor["mz"], 500.0)
+        self.assertEqual(precursor["isolationWindow"], {"targetMz": 500.0})
+
+    def test_a_merged_window_with_differing_precursors_reports_none_with_a_warning(self) -> None:
+        handle = make_handle((1.0, 1.01, 1.02))
+        precursors = [
+            {"mz": 100.0},
+            {"mz": 200.0},
+            {"mz": 100.0},
+        ]
+
+        def fake_read(_handle, index):
+            return np.array([100.0]), np.array([1.0]), 1, precursors[index]
+
+        with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
+            raw = spectrum_at(handle, 1.01, mode="window", window_min=0.02)
+
+        self.assertNotIn("precursor", raw)
+        self.assertTrue(any("母离子信息不一致" in item for item in raw["warnings"]))
+
+    def test_a_merged_window_with_agreeing_precursors_reports_it(self) -> None:
+        handle = make_handle((1.0, 1.01, 1.02))
+        same = {"mz": 144.982498168945, "charge": 1}
+
+        def fake_read(_handle, index):
+            return np.array([100.0]), np.array([1.0]), 1, dict(same)
+
+        with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
+            raw = spectrum_at(handle, 1.01, mode="window", window_min=0.02)
+
+        self.assertEqual(raw["precursor"], same)
+
+    def test_single_scan_keeps_its_precursor(self) -> None:
+        handle = make_handle((1.0, 2.0))
+        precursor = {"mz": 144.982498168945, "charge": 1, "polarity": "positive"}
+
+        with patch(
+            "ms_reader.mzml_reader.read_spectrum_by_index",
+            return_value=(np.array([120.0]), np.array([10.0]), 2, precursor),
+        ):
+            raw = spectrum_at(handle, 2.0, mode="nearest")
+
+        self.assertEqual(spectrum_summary(raw)["precursor"], precursor)
+
+    def test_scan_overview_carries_the_precursor_only_where_there_is_one(self) -> None:
+        handle = make_handle((1.0, 2.0))
+        precursor = {"mz": 144.982498168945, "charge": 1}
+
+        def fake_read(_handle, index):
+            return np.array([100.0]), np.array([1.0]), 2, (precursor if index == 0 else None)
+
+        with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
+            overview = scan_overview(handle)
+
+        records = overview["records"]
+        self.assertEqual(records[0]["precursor"], precursor)
+        self.assertNotIn("precursor", records[1])
 
 
 if __name__ == "__main__":

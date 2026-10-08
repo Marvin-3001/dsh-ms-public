@@ -14,7 +14,15 @@ import _bootstrap  # noqa: F401
 from _fixtures import make_fake_d
 
 from ms_reader.errors import MsError
-from ms_reader.export import write_scans_csv, write_spectrum_csv, write_tic_csv
+from ms_reader.export import (
+    INTENSITY_FORMAT,
+    MZ_FORMAT,
+    RETENTION_TIME_FORMAT,
+    write_rows_csv,
+    write_scans_csv,
+    write_spectrum_csv,
+    write_tic_csv,
+)
 from ms_reader.mzml_reader import MzmlHandle
 from ms_reader.paths import default_output_dir, derived_dir, resolve_output_dir, safe_name
 from ms_reader.service import MsService
@@ -129,9 +137,134 @@ class ExportTests(unittest.TestCase):
             path = write_scans_csv(Path(tmp) / "scans.csv", records)
             header, rows = read_csv(path)
 
-        self.assertEqual(header, ["scanIndex", "retentionTimeMin", "msLevel", "peakCount", "tic"])
+        # 列**恒定**为 10：不做"纯 MS1 数据就用 5 列"的自适应，否则消费者无法只写一个解析器。
+        self.assertEqual(
+            header,
+            [
+                "scanIndex", "retentionTimeMin", "msLevel", "peakCount", "tic",
+                "precursorMz", "precursorCharge", "precursorIntensity",
+                "collisionEnergy", "polarity",
+            ],
+        )
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1][3], "0")
+        # 没有母离子信息 → 5 个空单元格。空表示"没有这项信息"，不是 0。
+        self.assertEqual(rows[0][5:], ["", "", "", "", ""])
+
+    def test_scans_csv_writes_the_precursor_columns_when_present(self) -> None:
+        records = [
+            {
+                "scanIndex": 8,
+                "retentionTimeMin": 0.181317,
+                "msLevel": 2,
+                "peakCount": 298,
+                "tic": 1857994.568824768,
+                "precursor": {
+                    "mz": 144.982498168945,
+                    "intensity": 1.0257944e07,
+                    "charge": 1,
+                    "collisionEnergy": 2.0,
+                    "polarity": "positive",
+                    "isolationWindow": {"targetMz": 144.982498168945},
+                },
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_scans_csv(Path(tmp) / "scans.csv", records)
+            _header, rows = read_csv(path)
+
+        self.assertEqual(rows[0][5], "144.98250")          # m/z 定点 5 位
+        self.assertEqual(rows[0][6], "1")
+        self.assertAlmostEqual(float(rows[0][7]), 1.0257944e07)
+        self.assertEqual(rows[0][8], "2")                  # 能量用有效数字，不摆无意义的尾零
+        self.assertEqual(rows[0][9], "positive")
+
+
+class ExportPrecisionTests(unittest.TestCase):
+    """落盘数值的精度口径：m/z 定点小数、强度有效数字、保留时间 6 位小数。
+
+    实测依据（本机三份真实数据逐峰比对，见 docs/dsh-ms/dsh-ms-dev-notes.md）：
+    ``%.6g`` 的 m/z 最坏相对误差 4.99 ppm，大 m/z 会被截断；而定点小数在
+    ``normalize=True`` 时会把小的非零强度写成 0（``%.4f`` 实测归零 2.90%）。
+    所以**按列**定格式，一个格式串套所有列是错的方向。
+    """
+
+    def test_a_large_mz_is_no_longer_truncated_by_significant_digits(self) -> None:
+        # 这正是 %.6g 会截断的场景：2000.123456789 -> "2000.12"（误差 0.0035 Da）。
+        value = 2000.123456789
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_spectrum_csv(
+                Path(tmp) / "s.csv", np.array([value]), np.array([1.0])
+            )
+            _header, rows = read_csv(path)
+
+        written = float(rows[0][0])
+        self.assertLessEqual(abs(written - value), 5e-6)
+        self.assertEqual(MZ_FORMAT, "%.5f")
+
+    def test_a_tiny_normalized_intensity_is_not_written_as_zero(self) -> None:
+        # normalize=True 时基峰为 100，最弱的峰可以低到 1e-5；定点小数会把它写成 0。
+        value = 2.33858e-05
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_spectrum_csv(
+                Path(tmp) / "s.csv", np.array([144.982498168945]), np.array([value])
+            )
+            _header, rows = read_csv(path)
+
+        written = float(rows[0][1])
+        self.assertNotEqual(written, 0.0)
+        self.assertLess(abs(written - value) / value, 1e-4)
+        self.assertEqual(INTENSITY_FORMAT, "%.10g")
+
+    def test_retention_time_keeps_six_decimals(self) -> None:
+        # 31.093412 min 在 %.6g 下会变成 "31.0934"（0.1 s 分辨率，比 scan_overview
+        # 自己的 round(rt, 6) 还粗）。保留时间有自己的量纲，不套用 m/z 的格式。
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_tic_csv(
+                Path(tmp) / "t.csv", np.array([31.093412]), np.array([1.0])
+            )
+            _header, rows = read_csv(path)
+
+        self.assertEqual(rows[0][0], "31.093412")
+        self.assertEqual(RETENTION_TIME_FORMAT, "%.6f")
+
+    def test_scans_csv_keeps_the_tic_but_formats_each_column_on_its_own(self) -> None:
+        records = [{"scanIndex": 0, "retentionTimeMin": 0.0454667, "msLevel": 1,
+                    "peakCount": 3, "tic": 1.0257944e07}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_scans_csv(Path(tmp) / "scans.csv", records)
+            _header, rows = read_csv(path)
+
+        self.assertEqual(rows[0][1], "0.045467")
+        self.assertAlmostEqual(float(rows[0][4]), 1.0257944e07)
+
+    def test_a_row_wider_than_the_header_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(MsError) as caught:
+                write_rows_csv(Path(tmp) / "x.csv", ("a", "b"), [(1.0, 2.0, 3.0)])
+
+        self.assertEqual(caught.exception.code, "BAD_ROW_WIDTH")
+
+    def test_a_format_spec_that_does_not_match_the_header_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(MsError) as caught:
+                write_rows_csv(
+                    Path(tmp) / "x.csv", ("a", "b"), [(1.0, 2.0)],
+                    float_formats=("%.2f",),
+                )
+
+        self.assertEqual(caught.exception.code, "BAD_FORMAT_SPEC")
+
+    def test_the_legacy_single_format_still_applies_to_every_float_column(self) -> None:
+        # 旧名 float_format 保留：一个格式串套所有浮点列（write_rows_csv 是包公开面）。
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_rows_csv(
+                Path(tmp) / "x.csv", ("a", "b"), [(1.23456, 2.34567)],
+                float_format="%.3f",
+            )
+            _header, rows = read_csv(path)
+
+        self.assertEqual(rows[0], ["1.235", "2.346"])
 
 
 class PathTests(unittest.TestCase):
@@ -265,7 +398,7 @@ class TicServiceTests(unittest.TestCase):
             handle = make_handle(mzml, (1.0, 2.0), (10.0, 20.0))
 
             def fake_read(_handle, index):
-                return np.array([100.0]), np.array([1000.0]), 1
+                return np.array([100.0]), np.array([1000.0]), 1, None
 
             with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
                 result = MsService(cache=FakeCache(handle)).tic(mzml, output_dir=root / "out")
@@ -303,7 +436,7 @@ class SpectrumServiceTests(unittest.TestCase):
 
             with patch(
                 "ms_reader.mzml_reader.read_spectrum_by_index",
-                return_value=(mz, intensity, 1),
+                return_value=(mz, intensity, 1, None),
             ):
                 result = service.spectrum(
                     mzml, retention_time=1.0, output_dir=root / "out", top_n=5
@@ -326,7 +459,7 @@ class SpectrumServiceTests(unittest.TestCase):
 
             with patch(
                 "ms_reader.mzml_reader.read_spectrum_by_index",
-                return_value=(mz, intensity, 1),
+                return_value=(mz, intensity, 1, None),
             ):
                 result = service.spectrum(
                     mzml, retention_time=1.0, output_dir=root / "out", max_inline_peaks=10
@@ -345,7 +478,7 @@ class SpectrumServiceTests(unittest.TestCase):
 
             with patch(
                 "ms_reader.mzml_reader.read_spectrum_by_index",
-                return_value=(mz, intensity, 1),
+                return_value=(mz, intensity, 1, None),
             ):
                 result = service.spectrum(
                     mzml,
@@ -374,7 +507,7 @@ class ScansServiceTests(unittest.TestCase):
             service = MsService(cache=FakeCache(handle))
 
             def fake_read(_handle, index):
-                return np.array([100.0, 200.0]), np.array([1.0, 2.0]), 1
+                return np.array([100.0, 200.0]), np.array([1.0, 2.0]), 1, None
 
             with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
                 result = service.scans(
@@ -397,7 +530,7 @@ class ScansServiceTests(unittest.TestCase):
             service = MsService(cache=FakeCache(handle))
 
             def fake_read(_handle, index):
-                return np.array([100.0]), np.array([1.0]), 1
+                return np.array([100.0]), np.array([1.0]), 1, None
 
             with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
                 result = service.scans(mzml, output_dir=root / "out", max_records_inline=50)
@@ -425,7 +558,7 @@ class DerivedCsvIdentityTests(unittest.TestCase):
 
     @staticmethod
     def _peaks(mz: tuple[float, ...], intensity: tuple[float, ...]):
-        return np.asarray(mz), np.asarray(intensity), 1
+        return np.asarray(mz), np.asarray(intensity), 1, None
 
     def test_two_modes_at_one_rt_write_two_files(self) -> None:
         # 实测过的原始缺陷：apex / nearest / 筛空 三次调用返回同一个 csvPath，

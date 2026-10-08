@@ -105,6 +105,37 @@ class BuildFilterArgsTests(unittest.TestCase):
         with self.assertRaises(MsError):
             build_filter_args(peak_picking="magic")
 
+    def test_peak_picking_none_drops_the_filter_and_keeps_remove_extra(self) -> None:
+        # profile 数据要留就得整条 peakPicking 都不加；zeroSamples removeExtra 仍在，
+        # 它只去掉零强度的采样点，不改变"保留原始点"这条语义。
+        args = build_filter_args(peak_picking="none")
+
+        self.assertEqual(args, ["--filter", "zeroSamples removeExtra"])
+        self.assertFalse(any("peakPicking" in item for item in args), args)
+
+    def test_peak_picking_none_still_honours_the_other_filters(self) -> None:
+        args = build_filter_args(
+            peak_picking="none", keep_ms_levels="2", threshold_mode="absolute", threshold_value=500
+        )
+
+        self.assertIn("msLevel 2", args)
+        self.assertIn("threshold absolute 500 most-intense", args)
+        self.assertNotIn("peakPicking", "\n".join(args))
+
+    def test_peak_picking_none_with_an_explicit_ms_level_is_refused(self) -> None:
+        # msLevel 只决定哪些级数被质心化。质心化关掉后它毫无作用——一个被接受却
+        # 毫无作用的参数正是"暗中生效"，所以拒绝而不是悄悄忽略。
+        with self.assertRaises(MsError) as caught:
+            build_filter_args(peak_picking="none", ms_level="2")
+
+        self.assertEqual(caught.exception.code, "BAD_FILTER")
+        self.assertIn("msLevel", caught.exception.message)
+
+    def test_omitting_ms_level_still_means_every_level(self) -> None:
+        # None（未给）与 "1-"（显式所有水平）在开启质心化时是同一件事：
+        # ops 层不再填默认值，默认由这里解析。
+        self.assertIn("peakPicking vendor msLevel=1-", build_filter_args(ms_level=None))
+
 
 class FindMsconvertTests(unittest.TestCase):
     def test_explicit_missing_path_is_reported(self) -> None:
@@ -492,6 +523,18 @@ class ReuseOptionTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "converted")
         self.assertIn("peakPicking cwt msLevel=1-", result["filters"])
+        self.assertTrue(
+            any("不一致" in item for item in result["warnings"]), result["warnings"]
+        )
+
+    def test_peak_picking_is_part_of_the_cache_signature(self) -> None:
+        # 关掉质心化是一种**不同的转换**：过滤链变了，缓存身份就变了，必须重转。
+        self._seed_cache()                      # 默认：peakPicking vendor msLevel=1-
+
+        result = self._convert(peak_picking="none")
+
+        self.assertEqual(result["status"], "converted")
+        self.assertNotIn("peakPicking", "\n".join(result["filters"]))
         self.assertTrue(
             any("不一致" in item for item in result["warnings"]), result["warnings"]
         )

@@ -52,9 +52,11 @@ def _convert_options(args: dict[str, Any]) -> dict[str, Any]:
         "threshold_value": _optional(args, "thresholdValue", (int, float)),
         "threshold_orientation": _optional(args, "thresholdOrientation", str)
         or "most-intense",
-        # msconvert 的 int_set；"1-" 是所有水平，也是 ProteoWizard 自己的默认写法。
+        # msconvert 的 int_set。**不在这里填默认值**：None 才能表达"调用方没给"，
+        # 而 `build_filter_args` 需要据此判断 peakPicking=none 时该不该拒绝它
+        # （那时 msLevel 完全没有作用）。默认的 "1-" 由转换层在开启质心化时解析。
         # 注意它只决定**哪些级数被质心化**，不筛选写出的谱。
-        "ms_level": _optional(args, "msLevel", str) or "1-",
+        "ms_level": _optional(args, "msLevel", str),
         # 谱表过滤器：**真正丢掉**其它级数的谱（与 ms_level 不是一回事）。
         # 它会让谱数变少，完整性校验据此按级数比对或降级为警告。
         "keep_ms_levels": _optional(args, "keepMsLevels", str),

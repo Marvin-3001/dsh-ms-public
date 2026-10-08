@@ -98,7 +98,7 @@ test('constrained parameters carry enums so the model cannot invent values', () 
   const byName = new Map(tools.map((tool) => [tool.name, tool]))
   const properties = (toolName) => byName.get(toolName).parameters.properties
   assert.deepEqual(properties('ms_spectrum').mode.enum, ['nearest', 'apex', 'window'])
-  assert.deepEqual(properties('ms_convert').peakPicking.enum, ['vendor', 'cwt', 'true'])
+  assert.deepEqual(properties('ms_convert').peakPicking.enum, ['vendor', 'cwt', 'true', 'none'])
   assert.deepEqual(
     properties('ms_convert').thresholdOrientation.enum,
     ['most-intense', 'least-intense'],

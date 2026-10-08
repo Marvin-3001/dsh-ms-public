@@ -1,86 +1,133 @@
 {
   "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
-  "sampledScans": 9,
-  "stride": 10,
-  "scanCount": 87,
-  "peakCountMedian": 6000.0,
-  "peakCountMax": 6000,
-  "apexRetentionTimeMin": 0.213967,
-  "apexIntensity": 6891204.538253784,
+  "sampledScans": 56,
+  "stride": 1,
+  "scanCount": 56,
+  "peakCountMedian": 299.0,
+  "peakCountMax": 4211,
+  "apexRetentionTimeMin": 0.3857,
+  "apexIntensity": 22167552.891052246,
   "warnings": [
     "抽样范围内有 1 张空谱（0 个数据点）。"
   ],
   "records": [
     {
       "scanIndex": 0,
-      "retentionTimeMin": 0.046267,
+      "retentionTimeMin": 0.045467,
       "msLevel": 1,
       "peakCount": 0,
       "tic": 0.0
     },
     {
-      "scanIndex": 10,
-      "retentionTimeMin": 0.213967,
-      "msLevel": 1,
-      "peakCount": 6000,
-      "tic": 6891204.538253784
+      "scanIndex": 7,
+      "retentionTimeMin": 0.163417,
+      "msLevel": 2,
+      "peakCount": 402,
+      "tic": 1857994.568824768,
+      "precursor": {
+        "mz": 144.982498168945,
+        "intensity": 8621034.0,
+        "charge": 1,
+        "collisionEnergy": 15.0,
+        "isolationWindow": {
+          "targetMz": 144.982498168945
+        },
+        "polarity": "positive"
+      }
     },
     {
-      "scanIndex": 20,
-      "retentionTimeMin": 0.381667,
+      "scanIndex": 14,
+      "retentionTimeMin": 0.283417,
       "msLevel": 1,
-      "peakCount": 6000,
-      "tic": 3285970.2356262207
+      "peakCount": 581,
+      "tic": 20257627.61279297
     },
     {
-      "scanIndex": 30,
-      "retentionTimeMin": 0.549367,
-      "msLevel": 1,
-      "peakCount": 6000,
-      "tic": 2941628.621368408
+      "scanIndex": 21,
+      "retentionTimeMin": 0.402783,
+      "msLevel": 2,
+      "peakCount": 214,
+      "tic": 3536820.546081543,
+      "precursor": {
+        "mz": 144.982498168945,
+        "intensity": 17246305.0,
+        "charge": 1,
+        "collisionEnergy": 0.0,
+        "isolationWindow": {
+          "targetMz": 144.982498168945
+        },
+        "polarity": "positive"
+      }
     },
     {
-      "scanIndex": 40,
-      "retentionTimeMin": 0.717083,
-      "msLevel": 1,
-      "peakCount": 6000,
-      "tic": 2832242.397796631
+      "scanIndex": 28,
+      "retentionTimeMin": 0.521633,
+      "msLevel": 2,
+      "peakCount": 424,
+      "tic": 2965759.089553833,
+      "precursor": {
+        "mz": 144.982498168945,
+        "intensity": 14371460.0,
+        "charge": 1,
+        "collisionEnergy": 2.0,
+        "isolationWindow": {
+          "targetMz": 144.982498168945
+        },
+        "polarity": "positive"
+      }
     },
     {
-      "scanIndex": 50,
-      "retentionTimeMin": 0.884783,
-      "msLevel": 1,
-      "peakCount": 6000,
-      "tic": 2825446.978820801
+      "scanIndex": 35,
+      "retentionTimeMin": 0.64075,
+      "msLevel": 2,
+      "peakCount": 166,
+      "tic": 3461353.7689056396,
+      "precursor": {
+        "mz": 144.982498168945,
+        "intensity": 15972877.0,
+        "charge": 1,
+        "collisionEnergy": 5.0,
+        "isolationWindow": {
+          "targetMz": 144.982498168945
+        },
+        "polarity": "positive"
+      }
     },
     {
-      "scanIndex": 60,
-      "retentionTimeMin": 1.052483,
-      "msLevel": 1,
-      "peakCount": 6000,
-      "tic": 2836333.3029785156
+      "scanIndex": 42,
+      "retentionTimeMin": 0.759867,
+      "msLevel": 2,
+      "peakCount": 167,
+      "tic": 3091950.502807617,
+      "precursor": {
+        "mz": 144.982498168945,
+        "intensity": 14100196.0,
+        "charge": 1,
+        "collisionEnergy": 10.0,
+        "isolationWindow": {
+          "targetMz": 144.982498168945
+        },
+        "polarity": "positive"
+      }
     },
     {
-      "scanIndex": 70,
-      "retentionTimeMin": 1.220183,
-      "msLevel": 1,
-      "peakCount": 6000,
-      "tic": 2775910.499633789
-    },
-    {
-      "scanIndex": 80,
-      "retentionTimeMin": 1.387883,
-      "msLevel": 1,
-      "peakCount": 6000,
-      "tic": 2781541.731842041
+      "scanIndex": 49,
+      "retentionTimeMin": 0.87895,
+      "msLevel": 2,
+      "peakCount": 350,
+      "tic": 2494818.509780884,
+      "precursor": {
+        "mz": 144.982498168945,
+        "intensity": 11548813.0,
+        "charge": 1,
+        "collisionEnergy": 15.0,
+        "isolationWindow": {
+          "targetMz": 144.982498168945
+        },
+        "polarity": "positive"
+      }
     }
   ],
-  "recordsOmitted": 0,
-  "csvPath": "C:\\work\\out\\run1_sample\\scans.csv",
-  "conversion": {
-    "status": "reused",
-    "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
-    "elapsedS": 0.0,
-    "verification": null
-  }
+  "recordsOmitted": 48,
+  "csvPath": "C:\\work\\out\\run1_sample\\scans_9a9124bd.csv"
 }

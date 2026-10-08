@@ -58,9 +58,10 @@ def _add_convert_options(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument(
         "--peak-picking",
-        choices=("vendor", "cwt", "true"),
+        choices=("vendor", "cwt", "true", "none"),
         default="vendor",
-        help="vendor=厂商 DLL 质心化；cwt=ProteoWizard 小波算法；true=布尔式同义写法",
+        help="vendor=厂商 DLL 质心化；cwt=ProteoWizard 小波算法；true=布尔式同义写法；"
+        "none=不质心化，保留 profile 原始点（文件可大一个数量级，且 --ms-level 会被拒绝）",
     )
     parser.add_argument("--threshold-mode", choices=("absolute", "relative"), default=None)
     parser.add_argument("--threshold-value", type=float, default=None)
@@ -72,9 +73,10 @@ def _add_convert_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--msconvert-path", default=None)
     parser.add_argument(
         "--ms-level",
-        default="1-",
-        help="峰检测应用的 ms level（msconvert 的 int_set；'1-' 表示所有水平）。"
-        "它不筛选写出的谱：未覆盖的级数会以未质心化（profile）的形式留下",
+        default=None,
+        help="峰检测应用的 ms level（msconvert 的 int_set；不填按 '1-' 即所有水平）。"
+        "它不筛选写出的谱：未覆盖的级数会以未质心化（profile）的形式留下。"
+        "与 --peak-picking none 互斥——那时它没有任何作用，会被拒绝",
     )
     parser.add_argument(
         "--keep-ms-levels",

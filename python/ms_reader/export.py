@@ -2,6 +2,10 @@
 
 实测：一张数千峰的质谱全量写成 JSON 可达数十 KB，而只回传前 20 个峰不到 400 B。
 所以约定是——**完整数据落盘，只把摘要和文件路径回传给模型**。
+
+落盘数值的格式**按列**定，理由见下面三个常量：m/z 是绝对精度量（Da），
+强度与 TIC 是跨数量级的量，保留时间有自己的量纲。一个格式串套所有列，
+要么在小数位上截断 m/z，要么把强度写成 0。
 """
 
 from __future__ import annotations
@@ -12,7 +16,59 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
+from .errors import MsError
 from .paths import ensure_dir
+
+#: m/z 列：**定点小数**，绝对误差 ≤ 5e-6 Da。
+#: 有效数字格式（``%.6g``）在大 m/z 上会截断 —— 实测真实数据最坏相对误差 4.99 ppm。
+#: 定点小数的相对误差是 5e-6/mz：m/z 50 处 0.0995 ppm，1000 处 0.005 ppm。
+MZ_FORMAT = "%.5f"
+
+#: 强度与 TIC 列：**有效数字**。这两个量跨 6-7 个数量级，定点小数会在
+#: ``normalize=True`` 时把非零峰写成 0（实测 ``%.4f`` 把 2.90% 的非零峰写成 0.0000），
+#: 那等于宣称此处没有峰，比"精度差一点"严重得多。实测相对误差 < 0.0005 ppm。
+INTENSITY_FORMAT = "%.10g"
+
+#: 保留时间列（分钟）：6 位小数 = 60 µs，与 ``scan_overview`` 的 ``round(rt, 6)`` 一致。
+#: 不能套用 m/z 的格式：定点位数对应的是 Da，不是分钟。
+RETENTION_TIME_FORMAT = "%.6f"
+
+
+def _resolve_formats(
+    header: Sequence[str],
+    float_formats: str | Sequence[str | None] | None,
+    float_format: str | None,
+) -> list[str | None]:
+    """把"逐列格式"或"单一格式"归一成与表头等长的列表。
+
+    ``None`` 表示该列不做格式化（整数与字符串本来就直接写出）。
+    """
+
+    if float_formats is not None and float_format is not None:
+        raise MsError(
+            "BAD_FORMAT_SPEC",
+            "`float_formats`（逐列）与旧名 `float_format`（单格式）不能同时给出。",
+        )
+    spec: str | Sequence[str | None] | None = (
+        float_formats if float_formats is not None else float_format
+    )
+    if spec is None:
+        spec = INTENSITY_FORMAT
+    if isinstance(spec, str):
+        return [spec] * len(header)
+    resolved = list(spec)
+    if len(resolved) != len(header):
+        raise MsError(
+            "BAD_FORMAT_SPEC",
+            f"逐列格式有 {len(resolved)} 项，表头有 {len(header)} 列；两者必须一一对应。",
+        )
+    for item in resolved:
+        if item is not None and not isinstance(item, str):
+            raise MsError(
+                "BAD_FORMAT_SPEC",
+                f"逐列格式只能是格式串或 None，收到 {item!r}。",
+            )
+    return resolved
 
 
 def write_rows_csv(
@@ -20,27 +76,40 @@ def write_rows_csv(
     header: Sequence[str],
     rows: Iterable[Sequence[object]],
     *,
-    float_format: str = "%.6g",
+    float_formats: str | Sequence[str | None] | None = None,
+    float_format: str | None = None,
 ) -> str:
     """写一个通用的 CSV，返回其绝对路径。
 
     :param path: 目标路径（父目录会自动创建）。
     :param header: 表头。
-    :param rows: 数据行。
-    :param float_format: 浮点数格式；整数与字符串原样写出。
+    :param rows: 数据行；每行长度必须与表头一致。
+    :param float_formats: 浮点格式化方式，**逐列**（长度必须等于表头列数），
+        ``None`` 表示该列不做格式化；也可以直接给一个字符串，套用到所有浮点列。
+        缺省用 :data:`INTENSITY_FORMAT`。
+    :param float_format: ``float_formats`` 的旧名（单一格式），保留以兼容既有调用。
     :returns: 写出的文件绝对路径。
+    :raises MsError: 逐列格式与表头列数不一致、格式不是字符串，或两个格式参数同时给出。
     """
 
     target = Path(path)
+    formats = _resolve_formats(header, float_formats, float_format)
     ensure_dir(target.parent)
     with target.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(header)
         for row in rows:
+            if len(row) != len(formats):
+                raise MsError(
+                    "BAD_ROW_WIDTH",
+                    f"数据行有 {len(row)} 项，表头有 {len(formats)} 列；写出的 CSV 会错位。",
+                )
             writer.writerow(
                 [
-                    float_format % value if isinstance(value, float) else value
-                    for value in row
+                    formats[index] % value
+                    if isinstance(value, float) and formats[index] is not None
+                    else value
+                    for index, value in enumerate(row)
                 ]
             )
     return str(target.resolve())
@@ -55,33 +124,84 @@ def write_tic_csv(
         path,
         ("retentionTimeMin", "intensity"),
         zip(retention_time.tolist(), intensity.tolist()),
+        float_formats=(RETENTION_TIME_FORMAT, INTENSITY_FORMAT),
     )
 
 
 def write_spectrum_csv(
     path: str | Path, mz: np.ndarray, intensity: np.ndarray
 ) -> str:
-    """写出一张质谱：``mz,intensity``。"""
+    """写出一张质谱：``mz,intensity``。
+
+    m/z 用定点小数、强度用有效数字 —— 见 :data:`MZ_FORMAT` 与 :data:`INTENSITY_FORMAT`。
+    """
 
     return write_rows_csv(
         path,
         ("mz", "intensity"),
         zip(mz.tolist(), intensity.tolist()),
+        float_formats=(MZ_FORMAT, INTENSITY_FORMAT),
     )
 
 
 def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> str:
-    """写出逐扫描点概览。"""
+    """写出逐扫描点概览。
 
-    header = ("scanIndex", "retentionTimeMin", "msLevel", "peakCount", "tic")
-    rows = [
-        (
-            record["scanIndex"],
-            record["retentionTimeMin"],
-            record["msLevel"],
-            record["peakCount"],
-            record["tic"],
+    列**恒定为这 10 列**（不做"纯 MS1 数据就用 5 列"的自适应——一个工具两种表头会让
+    消费者无法只写一个解析器）。母离子那 5 列来自 ``record["precursor"]``：
+
+    * 该键不存在（MS1 / EI 没有母离子，或文件没记录）→ 写**空单元格**。
+      空表示"没有这项信息"，**不是 0**。
+    * ``collisionEnergy`` 用有效数字格式：它没有固定小数位约定（0 / 2 / 27.5 / 35 都有），
+      而 m/z 的定点格式是为"绝对精度"设计的，套在能量上只会多出无意义的尾零。
+    """
+
+    header = (
+        "scanIndex",
+        "retentionTimeMin",
+        "msLevel",
+        "peakCount",
+        "tic",
+        "precursorMz",
+        "precursorCharge",
+        "precursorIntensity",
+        "collisionEnergy",
+        "polarity",
+    )
+    rows = []
+    for record in records:
+        precursor = record.get("precursor") or {}
+        if not isinstance(precursor, dict):
+            precursor = {}
+        rows.append(
+            (
+                record["scanIndex"],
+                record["retentionTimeMin"],
+                record["msLevel"],
+                record["peakCount"],
+                record["tic"],
+                precursor.get("mz"),
+                precursor.get("charge"),
+                precursor.get("intensity"),
+                precursor.get("collisionEnergy"),
+                precursor.get("polarity"),
+            )
         )
-        for record in records
-    ]
-    return write_rows_csv(path, header, rows)
+    return write_rows_csv(
+        path,
+        header,
+        rows,
+        # 逐列对齐表头：scanIndex / msLevel / peakCount / charge / polarity 不是浮点列。
+        float_formats=(
+            None,
+            RETENTION_TIME_FORMAT,
+            None,
+            None,
+            INTENSITY_FORMAT,
+            MZ_FORMAT,
+            None,
+            INTENSITY_FORMAT,
+            INTENSITY_FORMAT,
+            None,
+        ),
+    )

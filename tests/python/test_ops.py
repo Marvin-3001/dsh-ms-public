@@ -41,7 +41,9 @@ class ConvertOptionsTests(unittest.TestCase):
         options = ops._convert_options({})
 
         self.assertEqual(options["peak_picking"], "vendor")
-        self.assertEqual(options["ms_level"], "1-")
+        # **不能**在这里填 "1-"：None 才表达"调用方没给"，转换层要靠它判断
+        # peakPicking=none 时该不该拒绝 msLevel。默认的 "1-" 由 build_filter_args 解析。
+        self.assertIsNone(options["ms_level"])
         self.assertEqual(options["threshold_orientation"], "most-intense")
         self.assertFalse(options["sim_as_spectra"])
         self.assertFalse(options["srm_as_spectra"])

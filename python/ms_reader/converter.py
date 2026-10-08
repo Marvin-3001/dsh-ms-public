@@ -42,7 +42,7 @@ from .pymzml_support import close_reader, open_reader
 #
 # 本机 msconvert 的帮助明确写 PickerType 只能是 "cwt" 或 "vendor"；
 # "true" 是 msconvert 的布尔式写法，同样接受——新调用请写 "vendor" 或 "cwt"。
-_PEAK_PICKING_CHOICES = ("vendor", "cwt", "true")
+_PEAK_PICKING_CHOICES = ("vendor", "cwt", "true", "none")
 _THRESHOLD_MODES = ("absolute", "relative")
 _THRESHOLD_ORIENTATIONS = ("most-intense", "least-intense")
 
@@ -154,7 +154,7 @@ def build_filter_args(
     threshold_mode: str | None = None,
     threshold_value: float | None = None,
     threshold_orientation: str = "most-intense",
-    ms_level: str = "1-",
+    ms_level: str | None = None,
     keep_ms_levels: str | None = None,
 ) -> list[str]:
     """构造 ``--filter`` 参数列表。
@@ -162,22 +162,26 @@ def build_filter_args(
     :param peak_picking: ``vendor`` 用厂商 DLL 的质心化（须置于过滤器链首位），
         ``cwt`` 用 ProteoWizard 自己的小波算法（不依赖厂商 DLL）。
         本机帮助写明 PickerType 只能是这两个；``true`` 是布尔式同义写法，同样接受。
+        ``none`` 表示**不质心化**：整条 ``peakPicking`` 过滤器都不加，
+        msconvert 原样写出 profile 点（它**不会**把这个值传给 msconvert）。
     :param threshold_mode: ``absolute``/``relative``；None 表示不做阈值过滤。
     :param threshold_value: 阈值大小，必须与 mode 同时给出。
     :param threshold_orientation: ``most-intense`` 或 ``least-intense``。
     :param ms_level: **峰检测**应用的 ms level 表达式（msconvert 的 int_set）。
-        ``1-`` 表示所有水平（ProteoWizard 自己给这类参数的默认写法）；``2``
-        只对 MS2 做峰检测，``2-`` 对 MS2 及以上做。
+        ``None`` 表示调用方没给，按 ``1-``（所有水平，ProteoWizard 自己给这类参数的默认写法）
+        处理；``2`` 只对 MS2 做峰检测，``2-`` 对 MS2 及以上做。
         **它不筛选写出的谱**：未被覆盖的级数会以**未质心化（profile）**的形式
         留在 mzML 里——实测 56 张谱一张不少、``expectedScans == actualScans``，
         而 MS1 的逐谱峰数从数百涨到 22 万级、体积 0.67 MB → 23.57 MB。
         要真正丢掉某些级数，用 ``keep_ms_levels``。
+        **``peak_picking="none"`` 时给出它会直接报错**：那时它没有任何作用。
     :param keep_ms_levels: 只**保留**这些级数的谱（msconvert 的**谱表过滤器**
         ``msLevel <set>``，与上面 peakPicking 的 ``msLevel=`` 是两个不同的东西）；
         None 表示全部保留。它会让谱数真的变少，因此调用方的完整性校验必须
         按级数比对或降级为警告（见 :func:`_verify_against_source`）。
     :returns: 交替出现的 ``--filter`` 与过滤器字符串。
-    :raises MsError: 任一取值不在白名单内，或 int_set 写法无法解析。
+    :raises MsError: 任一取值不在白名单内，int_set 写法无法解析，
+        或 ``peak_picking="none"`` 与显式 ``ms_level`` 同时给出。
     """
 
     if peak_picking not in _PEAK_PICKING_CHOICES:
@@ -205,7 +209,20 @@ def build_filter_args(
     if keep_ms_levels is not None:
         keep_levels = _validated_int_set(keep_ms_levels, "keepMsLevels")
 
-    filters = [f"peakPicking {peak_picking} msLevel={ms_level}"]
+    if peak_picking == "none":
+        # 不加 peakPicking 过滤器：msconvert 原样写出 profile 点。
+        # msLevel 只决定"哪些级数被质心化"，此时它没有任何作用；一个被接受却毫无作用的
+        # 参数正是本仓库不接受的那类"暗中生效"，所以显式给出就拒绝，而不是悄悄忽略。
+        if ms_level is not None:
+            raise MsError(
+                "BAD_FILTER",
+                "msLevel 只决定哪些级数被质心化（是 peakPicking 过滤器的 msLevel= 取值），"
+                "而 peakPicking=none 时整条 peakPicking 过滤器都不加，它不会有任何作用。"
+                "要么去掉 msLevel，要么把 peakPicking 设回 vendor / cwt。",
+            )
+        filters: list[str] = []
+    else:
+        filters = [f"peakPicking {peak_picking} msLevel={ms_level or '1-'}"]
     if keep_levels is not None:
         # 谱表过滤器：**真的丢掉**其它级数的谱。位置有两条约束：
         # ① 必须在 peakPicking 之后——msconvert 帮助写明 vendor 质心化
@@ -345,7 +362,7 @@ def convert_to_mzml(
     threshold_mode: str | None = None,
     threshold_value: float | None = None,
     threshold_orientation: str = "most-intense",
-    ms_level: str = "1-",
+    ms_level: str | None = None,
     keep_ms_levels: str | None = None,
     sim_as_spectra: bool = False,
     srm_as_spectra: bool = False,
@@ -357,13 +374,14 @@ def convert_to_mzml(
 
     :param source: 安捷伦 ``.d`` 目录或 Thermo ``.raw`` 文件。
     :param output_dir: 输出目录（本插件的产物根）；None 表示 ``<cwd>/output/dsh-ms``。
-    :param peak_picking: ``vendor``（厂商 DLL 质心化）或 ``cwt``（ProteoWizard 小波算法）。
+    :param peak_picking: ``vendor``（厂商 DLL 质心化）、``cwt``（ProteoWizard 小波算法），
+        或 ``none``（不质心化，保留 profile 原始点）。
     :param threshold_mode: ``absolute``/``relative``，可选。
     :param threshold_value: 阈值，需与 mode 同时给出。
     :param threshold_orientation: 阈值方向，默认 ``most-intense``。
-    :param ms_level: **峰检测**应用的 ms level 表达式，默认 ``1-``（所有水平）。
+    :param ms_level: **峰检测**应用的 ms level 表达式，None 表示按 ``1-``（所有水平）。
         它不筛选写出的谱：未覆盖的级数会以未质心化（profile）的形式留下，
-        详见 :func:`build_filter_args`。
+        详见 :func:`build_filter_args`。``peak_picking="none"`` 时给出它会报错。
     :param keep_ms_levels: 只保留这些级数的谱（谱表过滤器）。它**会让谱数真的变少**，
         所以完整性校验改为：有逐级基准时按级数比对，没有时降级为一条写明原因的警告。
     :param sim_as_spectra: 把 SIM（选择离子监测）写成谱图而不是色谱。
@@ -564,6 +582,18 @@ def convert_to_mzml(
         result["warnings"] = (
             [note, *existing] if isinstance(existing, list) else [note]
         )
+
+    if peak_picking == "none":
+        # 这条路是**有代价**的，代价必须跟着结果一起回去，而不是只写在 README 里：
+        # 不质心化意味着每个峰都是 profile 采样点，逐谱峰数上升数量级。
+        existing = result.get("warnings")
+        note = (
+            "本次没有做质心化（peakPicking=none），mzML 里保留的是 profile 原始点："
+            "逐谱峰数会上升数量级、文件与其派生 CSV 都会大很多，"
+            "而下游的库检索与候选判定期望质心峰。要细读请先用 m/z 窗口或强度阈值收窄，"
+            "或用 peakPicking=vendor/cwt 重新转换。"
+        )
+        result["warnings"] = [note, *existing] if isinstance(existing, list) else [note]
 
     sidecar_error = _write_sidecar(output_path, source_path, result)
     if sidecar_error is not None:

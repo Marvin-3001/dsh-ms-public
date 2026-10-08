@@ -19,12 +19,23 @@
 | `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、峰数统计与 apex。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
 | `ms_convert` | 调用本机 msconvert 把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
-| `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV |
-| `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC，完整表格落盘 CSV |
+| `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
+| `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC 与**逐谱母离子信息**，完整表格落盘 CSV |
 
 转换完整性的判据一律来自厂商自己，而不是我们转出来的 mzML：安捷伦读 `AcqData/MSTS.xml` 的
 `NumOfScans`；其他厂商用 ProteoWizard 自带的 `msaccess -x spectrum_table` 逐谱清单。
 谱图数偏少会直接报错，不会静默通过。
+
+**逐谱元数据（母离子）。** 文件里记了母离子的谱（通常是 MS2），`ms_spectrum` 会多出一个
+`precursor` 对象，`ms_scans` 的每条记录与 `scans_*.csv` 也带上它：`mz`、`intensity`（母离子
+强度）、`charge`、`collisionEnergy`、`polarity`，另有 `isolationWindow`（`targetMz` 与上下偏移，
+文件没记就不出现）与 `selectedIonCount`（一个窗口选了多个离子时，例如 DIA）。三条口径：
+
+- **缺的字段不出现，不是 0。** `scans_*.csv` 里对应的单元格为**空**——空表示"该谱没有这项信息"
+  （MS1 / EI 本来就没有母离子），与"强度是 0"是两件事。
+- `scans_*.csv` **恒定 10 列**，不会因为某份数据全是 MS1 就退回 5 列。
+- `window` 模式把多张谱合并成一张时，只有各谱的母离子信息**完全一致**才给出；不一致就不给、
+  并在 `warnings` 里说明。挑一个来代表合并谱，会让人以为那是测出来的那一个。
 
 ## 准备清单
 
@@ -119,7 +130,11 @@ python3 -m venv .venv
   既不会误报成"转换被截断"，也不会说成"已核对通过"。**要"只做 MS2"就用它，别用 `msLevel=2`。**
 * `peakPicking` 取 `vendor`（厂商 DLL 质心化，默认）、`cwt`（ProteoWizard 自己的小波算法），
   也接受 msconvert 的布尔式写法 `true`。msconvert 要求 `vendor` 必须是过滤器链的第一项，
-  插件已经固定这个顺序。
+  插件已经固定这个顺序。**`none` 表示不质心化**：整条 `peakPicking` 过滤器都不加，
+  mzML 里保留 profile 原始点。代价要认：逐谱"峰"变成密集采样点（峰数与文件体积都会明显增大，与 `ms_convert`
+  自己报的 `sizeMb` 同口径），派生 CSV 同步变大，
+  而库检索与候选判定期望质心峰。用 `none` 时**不要**同时给 `msLevel`——它只决定哪些级数
+  被质心化，那时没有任何作用，插件会直接报错而不是悄悄忽略。
 * `thresholdMode` 与 `thresholdValue` 必须**成对**给出，否则当场报错；`thresholdOrientation`
   默认 `most-intense`，插件**总是显式发送**它。
 * `simAsSpectra` / `srmAsSpectra` **只对 Thermo 有意义**：SIM 与 SRM/PRM 在 `.raw` 里是以
@@ -215,9 +230,19 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   而下游无从分辨。
 - **sidecar 被删除后不会"尽力复用"**：插件无法确认目标路径上的 mzML 属于谁，于是重新转换。
   这是刻意的取舍，见"输出目录"。
+- **换转换选项重转会覆盖同名 mzML，并连带覆盖同名的派生 CSV。** mzML 的名字只由"上一级目录名
+  + 文件名"决定；派生 CSV 的名字只带查询签名，**不带** mzML 的转换选项。所以同一份源数据先用
+  `peakPicking=vendor`、再用 `peakPicking=none`（或反过来）读同一个保留时间，两次的
+  `spectrum_rt…csv` 会落在同一个路径上、后一次覆盖前一次——而两次的峰数可以差两个数量级。
+  要同时留两份，就给第二次换一个 `outputDir`。
 - **完整峰表永远只落盘，不内联**。峰数不超过 `maxInlinePeaks`（默认 200）时才整表内联；
   超过就只回 `topN` 个并给出 `omittedPeaks`。工具返回值有 7000 字符的渲染上限，
   超出部分截断并指向 `csvPath`。
+- **落盘 CSV 的数值格式按列定**：`mz` 用定点小数（默认 5 位，绝对误差 ≤ 5e-6 Da），
+  所以大质荷比不会再被有效数字截断；`intensity` 与 TIC 用**有效数字**，因为它们跨 6–7 个
+  数量级，定点小数会把小的非零强度写成 0；`retentionTimeMin` 保留 6 位小数（约 60 µs）。
+  对话里内联的 `allPeaks` / `topPeaks` 另按 6 位小数回传，那是**有界的视图**——
+  要用于计算请以 `csvPath` 为准。
 - **`keepMsLevels` 请求了厂商基准里没有的级数时**（例如一份全 MS1 的数据传 `keepMsLevels=2`），
   产物是**没有任何谱的空 mzML**，这种情况会单独报出来，而不是当成校验通过。
 - **`ms_scans` 目前不把转换警告并进返回**（`ms_tic` 与 `ms_spectrum` 会并）。同一个转换结果
