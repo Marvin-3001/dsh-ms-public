@@ -3,14 +3,18 @@
 当前支持两类输入：**安捷伦 ``.d`` 目录**与 **Thermo ``.raw`` 文件**。
 输入类型由 :mod:`ms_reader.formats` 按内容识别，不靠扩展名。
 
-这个模块只做三件事，但每件都做了防护：
+这个模块只做四件事，但每件都做了防护：
 
 1. **定位 msconvert**：PATH → 环境变量 ``MSCONVERT_PATH`` → 常见安装目录。
 2. **构造过滤器**：过滤器的取值先按白名单校验。实测踩过的坑是
    ``threshold absolute 500`` 会报 ``unknown ThresholdFilter orientation``，
    然后 **以退出码 0 静默不产出任何文件**——所以取值要挡在前面，
    运行后还要再确认文件真的存在。
-3. **校验结果**：用**厂商侧**的谱图数核对 mzML 的谱图数，不一致就明确报错，
+3. **写临时名、校验通过之后才原子改名到最终名**：最终名**要么不存在、要么是一份校验通过的
+   完整 mzML**。失败出口（超时、起不来、静默不产出、截断）都不会在最终名上留下半截文件——
+   半截文件一旦占住最终名，此后每一次转换都会因为"目标路径上有一份认不出归属的 mzML"而
+   改道到带哈希的名字，残留物还会一直留在产物目录里。转换期间用 ``<name>.partial.mzML``。
+4. **校验结果**：用**厂商侧**的谱图数核对 mzML 的谱图数，不一致就明确报错，
    而不是让下游拿到一个被截断的文件。安捷伦读 ``MSTS.xml``；
    其他厂商用 ``msaccess spectrum_table``（见 :mod:`ms_reader.msaccess`）。
 """
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -272,6 +277,50 @@ def plain_mzml_path(source: str | Path, output_dir: str | Path | None = None) ->
     return directory / f"{base}.mzML"
 
 
+#: msconvert 转换期间用的名字后缀，**放在 ``.mzML`` 之前**：仍然以 ``.mzML`` 结尾，
+#: 按内容的格式识别与 msconvert 的输出名约定都不受影响。
+PARTIAL_SUFFIX = ".partial"
+
+
+def partial_mzml_path(output_path: str | Path) -> Path:
+    """转换期间的临时名字：``<name>.partial.mzML``。
+
+    msconvert 只写这个名字；**全部校验通过之后**才由 :func:`_publish` 原子改名到最终名。
+    这样最终名要么不存在、要么是一份**校验通过**的完整文件——转换失败**不会**在最终名上
+    留下半截 mzML，而半截文件一旦占了最终名，此后每一次转换都会因为"目标路径上有一份
+    认不出归属的 mzML"而改道到带哈希的名字，残留物也一直留在产物目录里。
+    """
+
+    path = Path(output_path)
+    suffix = "".join(path.suffixes) or path.suffix
+    stem = path.name[: -len(suffix)] if suffix else path.name
+    return path.with_name(f"{stem}{PARTIAL_SUFFIX}{suffix}")
+
+
+def _publish(partial: Path, output_path: Path) -> None:
+    """把校验通过的临时文件原子改名到最终名。
+
+    ``os.replace`` 在**同一卷**上是原子的，而两者同目录，所以最终名不会出现"写了一半"
+    的中间状态。被硬杀时最多留下一个 ``.partial.mzML``，而缓存判定读的是最终名，
+    因此它永远不会被当成缓存。
+    """
+
+    os.replace(partial, output_path)
+
+
+def _discard_partial(partial: Path) -> None:
+    """失败出口尽力清掉临时文件。
+
+    删不掉不是错误：**最终名从头到尾没有被创建过**，所以留下的 ``.partial.mzML``
+    不会被复用、也不会占住最终名；下一次转换会直接覆盖它。
+    """
+
+    try:
+        partial.unlink()
+    except OSError:
+        pass
+
+
 def mzml_output_path(source: str | Path, output_dir: str | Path | None = None) -> Path:
     """推导 mzML 输出路径。
 
@@ -495,13 +544,17 @@ def convert_to_mzml(
 
     ensure_dir(output_path.parent)
 
+    # 转换期间写临时名，全部校验通过后再原子改名到最终名。这样"最终名存在"就等价于
+    # "这份文件是校验通过的一次转换的产物"：失败出口不会在最终名上留下半截 mzML。
+    partial_path = partial_mzml_path(output_path)
+
     command = [
         str(executable),
         str(source_path),
         "-o",
         str(output_path.parent),
         "--outfile",
-        output_path.name,
+        partial_path.name,
         "--mzML",
         *conversion_flags,
         *filter_args,
@@ -519,25 +572,28 @@ def convert_to_mzml(
             check=False,
         )
     except subprocess.TimeoutExpired as error:
+        _discard_partial(partial_path)
         raise MsError(
             "CONVERT_TIMEOUT",
             f"msconvert 超过 {timeout_s:g} 秒仍未结束，已放弃等待。"
             "可加大 timeout_s，或先用阈值过滤缩小数据量。",
         ) from error
     except OSError as error:
+        _discard_partial(partial_path)
         raise MsError("CONVERT_FAILED", f"无法启动 msconvert：{error}") from error
     elapsed = time.perf_counter() - started
 
     log_tail = _log_tail(completed.stdout, completed.stderr)
 
     # 实测的静默失败模式：退出码 0 但根本没写文件。所以先看文件在不在。
-    if not output_path.exists():
+    if not partial_path.exists():
         raise MsError(
             "CONVERT_NO_OUTPUT",
             "msconvert 结束但没有生成 mzML 文件"
             f"（退出码 {completed.returncode}）。日志尾部：{log_tail}",
         )
     if completed.returncode != 0:
+        _discard_partial(partial_path)
         raise MsError(
             "CONVERT_FAILED",
             f"msconvert 以退出码 {completed.returncode} 失败。日志尾部：{log_tail}",
@@ -546,7 +602,7 @@ def convert_to_mzml(
     result: dict[str, object] = {
         "status": "converted",
         "mzmlPath": str(output_path),
-        "sizeMb": round(output_path.stat().st_size / (1024 * 1024), 2),
+        "sizeMb": round(partial_path.stat().st_size / (1024 * 1024), 2),
         "elapsedS": round(elapsed, 2),
         "msconvertPath": str(executable),
         "sourceFormat": {
@@ -560,16 +616,27 @@ def convert_to_mzml(
         "logTail": log_tail,
     }
 
-    result.update(
-        _verify_against_source(
-            source_path,
-            output_path,
-            source_format,
-            msconvert_path=msconvert_path,
-            timeout_s=timeout_s,
-            narrowed_levels=keep_ms_levels,
+    # 这一个 try 就是"校验"那一关：截断（INCOMPLETE_CONVERSION）从这里抛出，此时半截
+    # 文件还在临时名上，清掉它。**最终名从头到尾没有被创建过**，所以无论这条路怎么失败，
+    # 缓存判定都不会看到一份半截的 mzML。
+    try:
+        result.update(
+            _verify_against_source(
+                source_path,
+                partial_path,
+                source_format,
+                msconvert_path=msconvert_path,
+                timeout_s=timeout_s,
+                narrowed_levels=keep_ms_levels,
+            )
         )
-    )
+    except MsError:
+        _discard_partial(partial_path)
+        raise
+
+    # 校验全部通过：现在才让最终名出现。改名在前、写 sidecar 在后——sidecar 是"最终名上
+    # 那份文件属于谁 + 它的校验结论"，它不能描述一份还没就位的文件。
+    _publish(partial_path, output_path)
     if diverted_note is not None:
         existing = result.get("warnings")
         result["warnings"] = (

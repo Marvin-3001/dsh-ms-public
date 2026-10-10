@@ -23,6 +23,7 @@ from ms_reader.converter import (
     ensure_mzml,
     find_msconvert,
     mzml_output_path,
+    partial_mzml_path,
 )
 from ms_reader.errors import MsError
 from ms_reader.pymzml_support import open_reader
@@ -749,6 +750,133 @@ class KeepMsLevelsTests(unittest.TestCase):
 
         self.assertNotIn("msLevel 2", args)
         self.assertEqual(args[1], "peakPicking vendor msLevel=1-")
+
+
+class FailedConversionLeavesNoFinalNameTests(unittest.TestCase):
+    """P3-4 / P0-5：失败的转换**不能**在最终名上留下半截 mzML。
+
+    为什么这件事值得单独钉住：最终名一旦被半截文件占住，它不会有 sidecar，于是此后**每一次**
+    转换都会因为"目标路径上有一份认不出归属的 mzML"而改道到带哈希的名字（既不复用也不覆盖），
+    而那份残留物会一直留在产物目录里。转换期间写 ``<name>.partial.mzML``、全部校验通过之后
+    才 ``os.replace`` 到最终名，就是为了让"最终名存在 ⇒ 它是一份校验通过的产物"这条前提成立。
+
+    替身按 ``--outfile`` 给的名字写文件，所以这些用例同时验证了"msconvert 被指向临时名"。
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.raw = self.root / "sample.raw"
+        self.raw.write_bytes(b"\x01\xa1" + "Finnigan".encode("utf-16-le") + b"\x00" * 128)
+        self.out = self.root / "out"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _convert(self, *, actual_scans: int, expected: int = 42, run=None, **options):
+        """跑一次转换：厂商侧基准与 mzML 谱数都可控，msconvert 由调用方给替身。"""
+
+        runner = run or self._writes_a_truncated_file
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch("ms_reader.converter.subprocess.run", side_effect=runner):
+                with patch(
+                    "ms_reader.converter.read_spectrum_table",
+                    return_value={"spectrumCount": expected, "byMsLevel": {"1": expected}},
+                ):
+                    with patch("ms_reader.converter.count_spectra", return_value=actual_scans):
+                        return convert_to_mzml(self.raw, self.out, **options)
+
+    @staticmethod
+    def _writes_a_truncated_file(command, **_kwargs):
+        """退出码 0，但产物是被截断的——校验那一关会把它判成 INCOMPLETE_CONVERSION。"""
+
+        out_dir = Path(command[command.index("-o") + 1])
+        name = command[command.index("--outfile") + 1]
+        (out_dir / name).write_bytes(b'<?xml version="1.0"?><indexedmzML/><!-- cut off')
+        return subprocess.CompletedProcess(command, 0, stdout="done", stderr="")
+
+    def test_a_truncated_conversion_leaves_no_file_at_the_final_name(self) -> None:
+        with self.assertRaises(MsError) as caught:
+            self._convert(actual_scans=3)
+
+        self.assertEqual(caught.exception.code, "INCOMPLETE_CONVERSION")
+        final = mzml_output_path(self.raw, self.out)
+        self.assertFalse(final.exists(), f"最终名上留下了东西：{final}")
+        self.assertFalse(partial_mzml_path(final).exists(), "临时文件应当被清掉")
+        self.assertFalse(_sidecar_path(final).exists())
+
+    def test_msconvert_is_pointed_at_the_partial_name(self) -> None:
+        """转换期间写临时名：这就是"最终名不会被半截文件占住"的机理。"""
+
+        names: list[str] = []
+
+        def recording_fake(command, **kwargs):
+            names.append(command[command.index("--outfile") + 1])
+            return self._writes_a_truncated_file(command, **kwargs)
+
+        with self.assertRaises(MsError):
+            self._convert(actual_scans=3, run=recording_fake)
+
+        self.assertEqual(len(names), 1)
+        self.assertEqual(names[0], partial_mzml_path(mzml_output_path(self.raw, self.out)).name)
+
+    def test_a_nonzero_exit_cleans_the_partial_up(self) -> None:
+        def failing(command, **_kwargs):
+            out_dir = Path(command[command.index("-o") + 1])
+            name = command[command.index("--outfile") + 1]
+            (out_dir / name).write_bytes(b"half a file")
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="boom")
+
+        with self.assertRaises(MsError) as caught:
+            self._convert(actual_scans=42, run=failing)
+
+        self.assertEqual(caught.exception.code, "CONVERT_FAILED")
+        final = mzml_output_path(self.raw, self.out)
+        self.assertFalse(final.exists())
+        self.assertFalse(partial_mzml_path(final).exists())
+
+    def test_silent_success_without_a_file_leaves_nothing_behind(self) -> None:
+        def writes_nothing(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout="done", stderr="")
+
+        with self.assertRaises(MsError) as caught:
+            self._convert(actual_scans=42, run=writes_nothing)
+
+        self.assertEqual(caught.exception.code, "CONVERT_NO_OUTPUT")
+        final = mzml_output_path(self.raw, self.out)
+        self.assertFalse(final.exists())
+        self.assertFalse(partial_mzml_path(final).exists())
+
+    def test_a_retry_after_a_failure_uses_the_plain_name_again(self) -> None:
+        """这条是 P0-5 真正要修的东西：失败之后不再被自己的残留物挤到哈希名上。"""
+
+        with self.assertRaises(MsError):
+            self._convert(actual_scans=3)
+
+        result = self._convert(actual_scans=42)
+
+        final = mzml_output_path(self.raw, self.out)
+        self.assertEqual(result["status"], "converted")
+        self.assertEqual(Path(str(result["mzmlPath"])), final)
+        self.assertTrue(final.is_file())
+        self.assertFalse(partial_mzml_path(final).exists())
+        self.assertTrue(_sidecar_path(final).is_file())
+        self.assertFalse(
+            any("改道" in str(item) for item in result["warnings"]),
+            f"重试不应再改道：{result['warnings']}",
+        )
+
+    def test_a_successful_conversion_still_lands_on_the_final_name(self) -> None:
+        result = self._convert(actual_scans=42)
+
+        final = mzml_output_path(self.raw, self.out)
+        self.assertEqual(result["status"], "converted")
+        self.assertTrue(final.is_file())
+        self.assertFalse(partial_mzml_path(final).exists())
+        self.assertNotEqual(
+            partial_mzml_path(final).name, final.name,
+            "临时名与最终名必须不同，否则 os.replace 没有意义",
+        )
 
 
 class UnownedCacheTests(unittest.TestCase):
