@@ -128,6 +128,48 @@ def write_tic_csv(
     )
 
 
+def write_eic_csv(path: str | Path, rows: Iterable[Sequence[object]]) -> str:
+    """写出一条 EIC：固定 9 列，列序固定。
+
+    前五列（``label`` / ``mzCenter`` / ``msLevel`` / ``windowLow`` / ``windowHigh``）在同一条曲线里
+    是**常量**，保留它们是为了"拿一个 CSV 就能读懂"它对应哪个离子、哪个窗口、哪一级——代价是文件
+    变大，这是刻意的取舍（产物要能被脚本与人都直接读懂）。
+
+    ``windowPeakCount`` 与 ``scanPeakCount`` 是**两个不同的零**：
+    ``scanPeakCount == 0`` 表示这张谱没有任何数据点（未测）；
+    ``windowPeakCount == 0`` 且 ``scanPeakCount > 0`` 表示测了、但窗口内没有峰。
+    """
+
+    header = (
+        "label",
+        "mzCenter",
+        "msLevel",
+        "windowLow",
+        "windowHigh",
+        "retentionTimeMin",
+        "intensity",
+        "windowPeakCount",
+        "scanPeakCount",
+    )
+    return write_rows_csv(
+        path,
+        header,
+        rows,
+        # 逐列对齐表头：label / msLevel / 两个计数列不是浮点列。
+        float_formats=(
+            None,
+            MZ_FORMAT,
+            None,
+            MZ_FORMAT,
+            MZ_FORMAT,
+            RETENTION_TIME_FORMAT,
+            INTENSITY_FORMAT,
+            None,
+            None,
+        ),
+    )
+
+
 def write_spectrum_csv(
     path: str | Path, mz: np.ndarray, intensity: np.ndarray
 ) -> str:

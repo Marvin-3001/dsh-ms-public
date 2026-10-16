@@ -43,8 +43,13 @@ class MzmlHandle:
     source_size: int
     direct_access: bool = True
     warnings: list[str] = field(default_factory=list)
+    #: 索引时"级数标注缺失或非法、被缺省记成 MS1"的谱数。
+    #: 0 表示每一张谱的级数都是**读出来的**；非 0 表示"只有一种级数"可能是"我们没读到级数"。
+    unreadable_level_scans: int = 0
     _tic_chromatogram: tuple[np.ndarray, np.ndarray] | None = None
     _tic_from_spectra: tuple[np.ndarray, np.ndarray] | None = None
+    #: 派生曲线的缓存（目前是 EIC）：同一份数据上反复问同一个问题时不必再遍历一遍全部谱。
+    _derived_cache: dict[str, Any] = field(default_factory=dict)
 
     @property
     def scan_count(self) -> int:
@@ -112,6 +117,7 @@ def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
     spectrum_ids: list[Any] = []
     ms_levels: list[int] = []
     skipped = 0
+    unreadable_level = 0
 
     for spectrum in reader:
         try:
@@ -129,7 +135,11 @@ def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
             level = int(spectrum.ms_level)
         except (AttributeError, TypeError, ValueError):
             level = 1
-        ms_levels.append(level if level >= 1 else 1)
+            unreadable_level += 1
+        if level < 1:
+            level = 1
+            unreadable_level += 1
+        ms_levels.append(level)
 
     if not retention_times:
         close_reader(reader)
@@ -147,10 +157,77 @@ def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
         ms_levels=np.asarray(ms_levels, dtype=int),
         source_mtime=mtime,
         source_size=size,
+        unreadable_level_scans=unreadable_level,
     )
     if skipped:
         handle.warnings.append(f"有 {skipped} 张谱图缺少可用的保留时间或 ID，已跳过。")
+    if unreadable_level:
+        # 这条不是洁癖：缺了它，"文件里只有一种级数"这句话就没法与"我们没读到级数"区分开。
+        handle.warnings.append(
+            f"有 {unreadable_level} 张谱图没有可用的 ms level 标注（缺失或非法值），"
+            "已按 MS1 记入索引；按级数筛选的结果因此可能不准。"
+        )
     return handle
+
+
+def present_scan_levels(handle: MzmlHandle) -> list[int]:
+    """索引里**实际出现过**的 ms level（升序）。"""
+
+    return sorted({int(level) for level in handle.ms_levels.tolist()})
+
+
+def describe_scan_levels(handle: MzmlHandle) -> str:
+    """把每一级的谱数与 RT 范围写成一句人能读的话（用于拒答时的消息）。"""
+
+    parts: list[str] = []
+    for level in present_scan_levels(handle):
+        mask = handle.ms_levels == level
+        times = handle.retention_times[mask]
+        parts.append(
+            f"MS{level}: {int(np.count_nonzero(mask))} 张 "
+            f"(RT {float(times.min()):.4f}–{float(times.max()):.4f} min)"
+        )
+    return "；".join(parts)
+
+
+def select_scan_level(handle: MzmlHandle, requested: int | None) -> tuple[int, str]:
+    """决定这条曲线用哪个 ms level，并说明是显式给的还是自动选的。
+
+    缺省（``requested is None``）时：文件只有一级就用它（``auto``）；多于一级就**拒答**
+    （``MSLEVEL_AMBIGUOUS``）。把 MS1 与 MS2 的强度加进同一条曲线没有物理含义——MS1 里的
+    m/z 是母离子、MS2 里同一个 m/z 是碎片——却每一级都不报错，所以这里不猜。
+
+    :returns: ``(level, source)``；``source`` 是 ``auto`` 或 ``explicit``。
+    :raises MsError: ``BAD_MS_LEVEL``（< 1，含 0：本插件没有"全部级数"这一档）、
+        ``MS_LEVEL_NOT_PRESENT``、``MSLEVEL_AMBIGUOUS``。
+    """
+
+    levels = present_scan_levels(handle)
+    if requested is not None:
+        wanted = int(requested)
+        if wanted < 1:
+            raise MsError(
+                "BAD_MS_LEVEL",
+                f"scanMsLevel 必须是 ≥ 1 的整数（1 = MS1，2 = MS2），收到 {wanted}。"
+                "本插件没有『全部级数』这一档——需要每一级时请分别调用一次。",
+            )
+        if wanted not in levels:
+            raise MsError(
+                "MS_LEVEL_NOT_PRESENT",
+                f"文件里没有 MS{wanted} 的谱。这个文件读到的级数分布是："
+                f"{describe_scan_levels(handle)}。",
+            )
+        return wanted, "explicit"
+
+    if len(levels) == 1:
+        return levels[0], "auto"
+
+    raise MsError(
+        "MSLEVEL_AMBIGUOUS",
+        f"文件里有多个 ms level（{describe_scan_levels(handle)}），必须用 scanMsLevel 指定一级。"
+        "把 MS1 与 MS2 的强度加进同一条曲线没有物理含义：MS1 里的 m/z 是母离子，"
+        "MS2 里同一个 m/z 是碎片。",
+    )
 
 
 # --------------------------------------------------------------------------

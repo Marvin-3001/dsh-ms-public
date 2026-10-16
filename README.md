@@ -1,13 +1,13 @@
 # dsh-ms
 
-厂商质谱原始数据到 mzML 的转换、TIC 提取与按保留时间读取质谱，作为五个工具提供给
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。
+厂商质谱原始数据到 mzML 的转换、TIC 提取、按保留时间读取质谱，以及按离子提取色谱（EIC），
+作为六个工具提供给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。
 
 当前支持 **安捷伦 MassHunter `.d`** 与 **Thermo `.raw`**；输入格式按**内容**识别，
 不靠扩展名（Thermo 与 Waters 都用 `.raw`，而 Agilent 与 Bruker 都用 `.d`）。
 
 核心约定：**大数组一律落盘 CSV，只把摘要和文件路径回传给模型。** 一张质谱可能有数千个峰，
-序列化成 JSON 就是几十 KB，而前 20 个峰不到 400 B，所以完整峰表、TIC 曲线、扫描表都写文件，
+序列化成 JSON 就是几十 KB，而前 20 个峰不到 400 B，所以完整峰表、TIC 曲线、扫描表与 EIC 曲线都写文件，
 模型只看到点数、范围、apex 和 CSV 路径。
 
 本仓库**不发布到 npm**，只以 git 仓库的形式分发：把仓库目录链接进 DSH profile 即可（见"安装"）。
@@ -21,6 +21,7 @@
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC 与**逐谱母离子信息**，完整表格落盘 CSV |
+| `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`scanMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
 
 转换完整性的判据一律来自厂商自己，而不是我们转出来的 mzML：安捷伦读 `AcqData/MSTS.xml` 的
 `NumOfScans`；其他厂商用 ProteoWizard 自带的 `msaccess -x spectrum_table` 逐谱清单。
@@ -168,6 +169,14 @@ ms_spectrum  source=D:\thermo\sample.raw   retentionTimeMin=6.74   mode=apex   m
 
 # 只要 MS2 谱（真的丢掉 MS1，而不是"只对 MS2 做峰检测"）
 ms_convert   source=C:\data\sample.d   keepMsLevels=2
+
+# 一个离子的 EIC：高分辨数据用 ppm，标称质量数据用 tolDa
+ms_eic       source=C:\data\sample.d   mz=100.05   ppm=10      scanMsLevel=1   label=ion_a
+ms_eic       source=D:\thermo\sample.raw   mz=144.9825   tolDa=0.01   scanMsLevel=2
+
+# 比较多个离子：每个离子调用一次，过滤参数保持一致，rtAxisDigest 相同即可逐点比较
+ms_eic       source=C:\data\sample.d   mz=100.05   ppm=10   scanMsLevel=1   label=ion_a
+ms_eic       source=C:\data\sample.d   mz=101.07   ppm=10   scanMsLevel=1   label=ion_b
 ```
 
 `mzMin`/`mzMax` 按你数据实际所在的区间给，插件对任何区间都没有预设。
@@ -175,6 +184,23 @@ ms_convert   source=C:\data\sample.d   keepMsLevels=2
 `ms_tic` 的 `mzMin`/`mzMax` **只在 `sourceKind=spectra` 时参与计算**：
 `sourceKind=chromatogram` 取的是仪器自带的 TIC，那是一条已经算好的曲线，没有按 m/z 窗口
 重新求和这回事。要按 m/z 窗口统计就用 `sourceKind=spectra`。
+
+**`ms_eic` 一次只算一个离子。** 多离子 = 多次调用；只要 `scanMsLevel`/`rtMin`/`rtMax`/`stride`
+一致，返回的 `rtAxisDigest` 就相同、各 CSV 的 `retentionTimeMin` 逐点相同，可以直接叠图或逐点
+比值；摘要不同就**别**做逐点运算（脚本应先比对摘要，而不是插值对齐——插值会造出没测过的点）。
+
+- `ppm` 的默认值 10 **不适用于标称质量 / 单位分辨数据**（例如 GC-EI）：那里的峰间距远大于
+  10 ppm 对应的窗口宽度，结果是框不住任何峰。这类数据请给 `tolDa`（例如 0.3–0.5）。
+- 文件里有多于一种 ms level 时**必须**用 `scanMsLevel` 指定一级，否则拒答（`MSLEVEL_AMBIGUOUS`，
+  消息里列出各级的谱数与 RT 范围）。**没有"全部级数"这一档**：把 MS1 与 MS2 加进同一条曲线
+  没有物理含义（MS1 里的 m/z 是母离子，MS2 里同一个 m/z 是碎片）。
+- CSV 固定 9 列，其中 `windowPeakCount` 与 `scanPeakCount` 是**两个不同的零**：
+  `scanPeakCount = 0` 是"这张谱没有数据点（未测）"，`windowPeakCount = 0` 且 `scanPeakCount > 0`
+  是"测了，但窗口内没有峰"。
+- 落盘同时写 `<同名>.query.json` 查询快照（实际窗口、容差来源、级数来源、`rtAxisDigest` 与它的
+  复算办法）：一份 `eic_*.csv` 因此能自证它对应哪个离子、哪个窗口。
+- `combine` 决定一个扫描点里窗口框住多个峰时怎么算：`sum`（默认，经典 EIC 定义）把它们相加，
+  `max` 取最高峰。宽窗口下两者是两条不同的曲线，各跑一次可以自查是不是框进了外来峰。
 
 不装插件也能用同一套逻辑：
 
@@ -185,6 +211,7 @@ $env:PYTHONPATH = "$PWD\python"
 & .\.venv\Scripts\python.exe -m ms_reader tic      C:\data\sample.d --source-kind spectra --top-n 5
 & .\.venv\Scripts\python.exe -m ms_reader spectrum C:\data\sample.d --rt 1.25 --mode apex --mz-min 100 --mz-max 1000
 & .\.venv\Scripts\python.exe -m ms_reader scans    C:\data\sample.d --stride 10
+& .\.venv\Scripts\python.exe -m ms_reader eic      C:\data\sample.d --mz 100.05 --ppm 10 --scan-ms-level 1 --label ion_a
 
 & .\.venv\Scripts\python.exe -m ms_reader convert  D:\thermo\sample.raw --sim-as-spectra --srm-as-spectra
 & .\.venv\Scripts\python.exe -m ms_reader convert  C:\data\sample.d --keep-ms-levels 2
@@ -203,7 +230,9 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
    └─ <mzML 文件名不含扩展名>_<路径摘要>/          # 该 mzML 的派生 CSV
       ├─ tic_<来源>_<查询签名>.csv
       ├─ spectrum_rt<保留时间>min_<mode>_<查询签名>.csv
-      └─ scans_<查询签名>.csv
+      ├─ scans_<查询签名>.csv
+      ├─ eic_<曲线名>_<查询签名>.csv                  # EIC 曲线（9 列，前 5 列是常量）
+      └─ eic_<曲线名>_<查询签名>.query.json            # 它的查询快照
 ```
 
 文件名里的两个"签名"是身份，不是装饰：**派生目录名**由该 mzML 的路径决定，**CSV 的查询签名**
@@ -232,7 +261,20 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
 - **插件通过自身子进程写文件，不经过 `dsh` 的文件沙箱**。worker 是普通子进程，写哪里由 Python
   决定，所以 `outputDir` 的语义（而不是沙箱策略）才是控制点。
 - **不做同位素识别，也不做任何绘图**。需要这两件事时应新增工具并复用 `python/ms_reader/`
-  的读取层，而不是塞进现有五个工具。
+  的读取层，而不是塞进现有六个工具。
+- **`ms_eic` 不给峰面积、不做基线、不平滑、不绘图**，也**不按碰撞能量过滤**：一份 CE 梯度的
+  数据里，同一级数的多张谱仍混在一条曲线上（要按 CE 分开，用 `ms_scans` 的 `collisionEnergy`
+  列事后过滤）。
+- **`ms_eic` 的容差是调用方的判断，插件不替你挑**：默认 10 ppm 只是高分辨数据的一个常见起点。
+  插件不会"按仪器自动选默认"——mzML 里未必有机型，而同一台仪器不同方法的容差本来就不同。
+- **级数标注缺失会被记成 MS1**：mzML 里没有 `MS:1000511` 的谱在建立索引时按 MS1 处理，条数会
+  写进 `warnings`；`ms_eic` 另外回 `scanLevelVerified: false` 与一条 `scan_level_unverified`
+  诊断（曲线照出，但"这条曲线的级数是缺省来的"写在明面上）。
+- **`ms_eic` 的空曲线不是错误**：窗口内一个峰都没有时报 `no_peaks_in_window`；**多数**（≥一半）有
+  数据点的谱窗口为空、且窗前最近峰超过容差 2 倍时另报 `window_much_narrower_than_peak_spacing`
+  （带空窗口比例与最近峰距离），提醒"该换容差"而不是"没检出"——默认 10 ppm 容差在一份单位分辨
+  GC-EI 数据上可能让多数扫描窗口为空、最近峰中位很远，但仍有少数点恰好命中，
+  所以只按"全空"判断会让这条诊断沉默。`stride > 1`、点数少于 5、窗口内框住多个峰也各有诊断。
 - **不读厂商原始数据的二进制**。安捷伦 `.d` 的元数据取自旁挂 XML；`.raw` 一律交给
   ProteoWizard。格式识别只读文件头，不做部分解析——部分解析会产出一份并非仪器实测的结果，
   而下游无从分辨。

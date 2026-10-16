@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ms_reader.errors import MsError
-from ms_reader.service import MAX_INLINE_PEAKS, MsService
+from ms_reader.service import DEFAULT_EIC_TOP_N, MAX_INLINE_PEAKS, MsService
 
 # 常驻 worker 复用同一个服务实例，因而复用 mzML 句柄缓存。
 _SERVICE = MsService()
@@ -153,6 +153,27 @@ def op_scans(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def op_eic(args: dict[str, Any]) -> dict[str, Any]:
+    """提取一个离子的 EIC。"""
+
+    return _SERVICE.eic(
+        _require(args, "source", str),
+        mz=float(_require(args, "mz", (int, float))),
+        output_dir=_optional(args, "outputDir", str),
+        ppm=_optional(args, "ppm", (int, float)),
+        tol_da=_optional(args, "tolDa", (int, float)),
+        label=_optional(args, "label", str),
+        scan_ms_level=_optional(args, "scanMsLevel", int),
+        combine=_optional(args, "combine", str) or "sum",
+        rt_min=_optional(args, "rtMin", (int, float)),
+        rt_max=_optional(args, "rtMax", (int, float)),
+        stride=int(_optional(args, "stride", int) or 1),
+        top_n=int(_optional(args, "topN", int) or DEFAULT_EIC_TOP_N),
+        write_csv=bool(args.get("writeCsv", True)),
+        **_convert_options(args),
+    )
+
+
 def op_close(args: dict[str, Any]) -> dict[str, Any]:
     """释放缓存的文件句柄。"""
 
@@ -167,5 +188,6 @@ OPERATIONS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "tic": op_tic,
     "spectrum": op_spectrum,
     "scans": op_scans,
+    "eic": op_eic,
     "close": op_close,
 }

@@ -21,8 +21,8 @@ import { buildTools } from '../lib/tools.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-/** The five tools this plugin must contribute, in registration order. */
-const EXPECTED_TOOLS = ['ms_probe', 'ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans']
+/** The six tools this plugin must contribute, in registration order. */
+const EXPECTED_TOOLS = ['ms_probe', 'ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_eic']
 
 /**
  * Load one captured Python payload.
@@ -56,10 +56,10 @@ test('plugin identity and injected services', () => {
   assert.deepEqual(inject, ['tools', 'subprocess'])
 })
 
-test('apply registers exactly the five spectrum tools', () => {
+test('apply registers exactly the six spectrum tools', () => {
   const { tools, diagnostics } = registerPlugin()
   assert.deepEqual(tools.map((tool) => tool.name), EXPECTED_TOOLS)
-  assert.match(diagnostics.join('\n'), /registered 5 tools/)
+  assert.match(diagnostics.join('\n'), /registered 6 tools/)
 })
 
 test('every definition is complete and declares a JSON output schema', () => {
@@ -104,12 +104,29 @@ test('constrained parameters carry enums so the model cannot invent values', () 
     ['most-intense', 'least-intense'],
   )
   assert.deepEqual(properties('ms_tic').sourceKind.enum, ['chromatogram', 'spectra'])
+  assert.deepEqual(properties('ms_eic').combine.enum, ['sum', 'max'])
+})
+
+test('ms_eic takes one ion, and refuses to invent an ms level', () => {
+  const { tools } = registerPlugin()
+  const eic = tools.find((tool) => tool.name === 'ms_eic')
+  const properties = eic.parameters.properties
+  assert.deepEqual(eic.parameters.required, ['source', 'mz'])
+  assert.equal(properties.mz.type, 'number')
+  assert.equal(properties.scanMsLevel.type, 'integer')
+  // 读取用的级数和转换用的 msLevel（int_set 字符串）不是一回事，措辞必须点明。
+  assert.match(properties.scanMsLevel.description, /NOT the conversion parameter/)
+  // 默认 10 ppm 在标称质量数据上会框不住任何峰：参数描述里必须说。
+  assert.match(properties.ppm.description, /Default 10/)
+  assert.match(properties.ppm.description, /tolDa/)
+  // 没有 retentionTimeMin：EIC 是全曲线，不是某一张谱。
+  assert.ok(!('retentionTimeMin' in properties))
 })
 
 test('Thermo-only conversion switches are exposed on the converting tools', () => {
   const { tools } = registerPlugin()
   const byName = new Map(tools.map((tool) => [tool.name, tool]))
-  for (const toolName of ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans']) {
+  for (const toolName of ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_eic']) {
     const properties = byName.get(toolName).parameters.properties
     assert.equal(properties.simAsSpectra.type, 'boolean', `${toolName} needs simAsSpectra`)
     assert.equal(properties.srmAsSpectra.type, 'boolean', `${toolName} needs srmAsSpectra`)
@@ -119,7 +136,7 @@ test('Thermo-only conversion switches are exposed on the converting tools', () =
 test('every tool that can convert exposes the same conversion knobs', () => {
   const { tools } = registerPlugin()
   for (const tool of tools) {
-    const shared = ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans']
+    const shared = ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_eic']
     if (!shared.includes(tool.name)) continue
     for (const knob of ['peakPicking', 'thresholdMode', 'thresholdValue', 'thresholdOrientation', 'keepMsLevels', 'msconvertPath', 'timeoutS']) {
       assert.ok(knob in tool.parameters.properties, `${tool.name} is missing ${knob}`)
@@ -137,6 +154,30 @@ test('the schema distinguishes peak-picking levels from keeping levels', () => {
   assert.match(properties.msLevel.description, /does NOT decide which spectra are written/)
   assert.match(properties.msLevel.description, /use keepMsLevels/)
   assert.match(properties.keepMsLevels.description, /really removes spectra/)
+})
+
+test('render summarizes an EIC and points at the CSV and the sidecar', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_eic')
+  const blocks = tool.output.render({ source: 'x.d' }, fixture('eic'))
+
+  assert.match(blocks[0].text, /EIC mz100\.05 \(m\/z 100\.05, msLevel 1\)/)
+  assert.match(blocks[0].text, /12 points, 1\.1\.\.1\.65 min, apex 1\.32 min/)
+  assert.match(blocks[0].text, /1 finding\(s\)/)
+  assert.match(blocks[0].text, /eic_mz100\.05_1a2b3c4d\.csv/)
+})
+
+test('render says an all-zero curve has no apex instead of printing one', () => {
+  // apex 为 null 是"整条曲线没有任何非零点"的真实表示；渲染成"apex 0.0 min"会凭空造一个峰。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_eic')
+  const payload = { ...fixture('eic'), apexRetentionTimeMin: null, maxIntensity: 0 }
+  const blocks = tool.output.render({ source: 'x.d' }, payload)
+  // 只看标题行：正文是 JSON，里面本来就有 apexRetentionTimeMin 这个键。
+  const headline = blocks[0].text.split('\n')[0]
+
+  assert.match(headline, /no point above zero \(see findings\)/)
+  assert.doesNotMatch(headline, /apex/)
 })
 
 test('render turns the real probe payload into readable text', () => {
@@ -248,6 +289,7 @@ test('every renderer stays within the context budget on real payloads', () => {
     ms_tic: 'tic',
     ms_spectrum: 'spectrum',
     ms_scans: 'scans',
+    ms_eic: 'eic',
   }
   for (const tool of tools) {
     const blocks = tool.output.render({ source: 'x.d' }, fixture(payloads[tool.name]))
@@ -272,8 +314,8 @@ test('a nonexistent configured interpreter fails at composition, not at first ca
 
 /**
  * A bridge stub that records the arguments of every worker call.
- * @returns {{calls: object[], probe: Function, convert: Function, tic: Function, spectrum: Function, scans: Function}}
- *   the recorded calls and the five worker entry points.
+ * @returns {{calls: object[], probe: Function, convert: Function, tic: Function, spectrum: Function,
+ *   scans: Function, eic: Function}} the recorded calls and the six worker entry points.
  */
 function recordingBridge() {
   const calls = []
@@ -288,6 +330,7 @@ function recordingBridge() {
     tic: record('tic'),
     spectrum: record('spectrum'),
     scans: record('scans'),
+    eic: record('eic'),
   }
 }
 
@@ -309,10 +352,12 @@ test('converted output defaults to the calling session workspace, not the plugin
   for (const tool of tools) {
     const args = tool.name === 'ms_spectrum'
       ? { source: 'C:/data/sample.d', retentionTimeMin: 0.1 }
-      : { source: 'C:/data/sample.d' }
+      : tool.name === 'ms_eic'
+        ? { source: 'C:/data/sample.d', mz: 100.05 }
+        : { source: 'C:/data/sample.d' }
     await tool.execute(args, inSession(WORKSPACE))
   }
-  assert.equal(bridge.calls.length, 5)
+  assert.equal(bridge.calls.length, 6)
   for (const call of bridge.calls) {
     assert.equal(
       call.args.outputDir,

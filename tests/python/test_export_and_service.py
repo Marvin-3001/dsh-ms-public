@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,11 +14,13 @@ import numpy as np
 import _bootstrap  # noqa: F401
 from _fixtures import make_fake_d
 
+from ms_reader.eic import rt_axis_digest
 from ms_reader.errors import MsError
 from ms_reader.export import (
     INTENSITY_FORMAT,
     MZ_FORMAT,
     RETENTION_TIME_FORMAT,
+    write_eic_csv,
     write_rows_csv,
     write_scans_csv,
     write_spectrum_csv,
@@ -673,6 +676,190 @@ class DerivedCsvIdentityTests(unittest.TestCase):
             _, half_rows = read_csv(half["csvPath"])
             self.assertEqual(len(every_rows), 3)
             self.assertEqual(len(half_rows), 2)
+
+
+class EicCsvTests(unittest.TestCase):
+    def test_header_is_the_fixed_nine_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_eic_csv(
+                Path(tmp) / "eic.csv",
+                [("mz100.05", 100.05, 1, 100.04899, 100.05101, 1.1, 45678.0, 2, 12)],
+            )
+            header, rows = read_csv(path)
+
+        self.assertEqual(
+            header,
+            [
+                "label",
+                "mzCenter",
+                "msLevel",
+                "windowLow",
+                "windowHigh",
+                "retentionTimeMin",
+                "intensity",
+                "windowPeakCount",
+                "scanPeakCount",
+            ],
+        )
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        # 逐列格式：m/z 定点 5 位、强度有效数字、RT 6 位、计数与级数是整数。
+        self.assertEqual(row[0], "mz100.05")
+        self.assertEqual(row[1], "100.05000")
+        self.assertEqual(row[3], "100.04899")
+        self.assertEqual(row[5], "1.100000")
+        self.assertEqual(row[6], "45678")
+        self.assertEqual(row[7], "2")
+        self.assertEqual(row[8], "12")
+
+    def test_the_two_kinds_of_zero_survive_the_round_trip(self) -> None:
+        # 0 在两条列上含义不同，落盘后必须仍能分辨：未测（scanPeakCount=0）
+        # 与"测了但窗口内没有峰"（windowPeakCount=0 且 scanPeakCount>0）。
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_eic_csv(
+                Path(tmp) / "eic.csv",
+                [
+                    ("mz100.05", 100.05, 1, 100.04899, 100.05101, 1.0, 0.0, 0, 0),
+                    ("mz100.05", 100.05, 1, 100.04899, 100.05101, 1.1, 0.0, 0, 5),
+                ],
+            )
+            _, rows = read_csv(path)
+
+        self.assertEqual((rows[0][7], rows[0][8]), ("0", "0"))  # 未测
+        self.assertEqual((rows[1][7], rows[1][8]), ("0", "5"))  # 测了，窗口内没有峰
+
+
+class EicServiceTests(unittest.TestCase):
+    #: 四张 MS1 谱：窗口内 1 个峰 / 2 个峰 / 有峰但不在窗口内 / 空谱。
+    SPECTRA = [
+        [(100.0, 10.0)],
+        [(100.0, 20.0), (100.005, 5.0)],
+        [(101.0, 7.0)],
+        [],
+    ]
+
+    def _service(self, root: Path, spectra: list | None = None, levels: tuple[int, ...] | None = None):
+        rows = self.SPECTRA if spectra is None else spectra
+        mzml = root / "fake.mzML"
+        mzml.write_bytes(b"x")
+        handle = make_handle(
+            mzml,
+            tuple(0.1 * index for index in range(len(rows))),
+            tuple(1.0 for _ in rows),
+        )
+        if levels is not None:
+            handle.ms_levels = np.asarray(levels, dtype=int)
+        return MsService(cache=FakeCache(handle)), mzml, handle
+
+    def _patch(self, spectra: list | None = None):
+        rows = self.SPECTRA if spectra is None else spectra
+
+        def fake_read(_handle, index):
+            peaks = rows[int(index)]
+            if not peaks:
+                empty = np.asarray([], dtype=float)
+                return empty, empty, 1, None
+            return (
+                np.asarray([peak[0] for peak in peaks], dtype=float),
+                np.asarray([peak[1] for peak in peaks], dtype=float),
+                1,
+                None,
+            )
+
+        return patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read)
+
+    def test_writes_a_self_describing_csv_and_a_query_sidecar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml, handle = self._service(root)
+
+            with self._patch():
+                result = service.eic(
+                    mzml, mz=100.0, tol_da=0.01, label="ion a", output_dir=root / "out"
+                )
+
+            header, rows = read_csv(str(result["csvPath"]))
+            self.assertEqual(header[0], "label")
+            self.assertEqual(rows[0][0], "ion a")
+            self.assertEqual(len(rows), 4)
+
+            # 文件名 = 可读前缀 + 查询签名（签名仍在，所以不会撞名）。
+            self.assertRegex(Path(str(result["csvPath"])).name, r"^eic_ion a_[0-9a-f]{8}\.csv$")
+
+            sidecar = json.loads(Path(str(result["csvQueryPath"])).read_text(encoding="utf-8"))
+            self.assertEqual(sidecar["tool"], "ms_eic")
+            self.assertEqual(sidecar["query"]["label"], "ion a")
+            self.assertEqual(sidecar["query"]["toleranceSource"], "explicit-tolDa")
+            self.assertEqual(sidecar["rtAxisDigest"], result["rtAxisDigest"])
+            self.assertIn("rtAxisDigestRecipe", sidecar)
+            self.assertEqual(sidecar["mzml"]["path"], str(mzml.resolve()))
+            # 记的是**建索引时**记录的指纹（句柄上的 mtime/size），不是此刻再 stat 一次：
+            # sidecar 要描述的是"它读的那一份"，文件在索引之后被改写时两者会不同。
+            self.assertEqual(sidecar["mzml"]["sizeBytes"], handle.source_size)
+
+            # 曲线数组不进回传：只有摘要与路径。
+            for key in ("retentionTimes", "intensity", "windowPeakCount", "scanPeakCount"):
+                self.assertNotIn(key, result)
+
+            # 拿 CSV 的第一列就能复算轴摘要——这是"两条曲线能不能逐点比较"的可独立核对的判据。
+            self.assertEqual(
+                rt_axis_digest(
+                    sidecar["query"]["scanMsLevel"],
+                    sidecar["query"]["stride"],
+                    [row[5] for row in rows],
+                ),
+                sidecar["rtAxisDigest"],
+            )
+
+    def test_the_label_takes_part_in_the_signature(self) -> None:
+        # 只改 label 也必须换文件：label 写进 CSV 第 1 列，属于"决定内容"的参数。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml, _handle = self._service(root)
+
+            with self._patch():
+                first = service.eic(mzml, mz=100.0, tol_da=0.01, label="a", output_dir=root / "out")
+                second = service.eic(mzml, mz=100.0, tol_da=0.01, label="b", output_dir=root / "out")
+                again = service.eic(mzml, mz=100.0, tol_da=0.01, label="a", output_dir=root / "out")
+
+            self.assertNotEqual(first["csvPath"], second["csvPath"])
+            self.assertEqual(first["csvPath"], again["csvPath"])  # 同查询幂等
+            self.assertTrue(Path(str(first["csvPath"])).is_file())
+
+    def test_without_csv_nothing_is_written(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml, _handle = self._service(root)
+
+            with self._patch():
+                result = service.eic(
+                    mzml, mz=100.0, tol_da=0.01, output_dir=root / "out", write_csv=False
+                )
+
+            self.assertNotIn("csvPath", result)
+            self.assertNotIn("csvQueryPath", result)
+            self.assertEqual(result["pointCount"], 4)
+
+    def test_a_mixed_level_file_is_refused_through_the_service(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml, _handle = self._service(root, levels=(1, 2, 2, 2))
+
+            with self._patch(), self.assertRaises(MsError) as caught:
+                service.eic(mzml, mz=100.0, tol_da=0.01, output_dir=root / "out")
+
+            self.assertEqual(caught.exception.code, "MSLEVEL_AMBIGUOUS")
+
+    def test_handle_warnings_are_carried_into_the_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service, mzml, handle = self._service(root)
+            handle.warnings.append("句柄自己的告警")
+
+            with self._patch():
+                result = service.eic(mzml, mz=100.0, tol_da=0.01, output_dir=root / "out")
+
+            self.assertIn("句柄自己的告警", result["warnings"])
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@
     python -m ms_reader tic "E:/data/sample.d" --source-kind spectra
     python -m ms_reader spectrum "E:/data/sample.d" --rt 12.34 --mode apex
     python -m ms_reader scans "E:/data/sample.d" --stride 10
+    python -m ms_reader eic "E:/data/sample.d" --mz 100.05 --ppm 10 --scan-ms-level 1
 """
 
 from __future__ import annotations
@@ -178,6 +179,39 @@ def build_parser() -> argparse.ArgumentParser:
     scans.add_argument("--no-csv", action="store_true")
     scans.add_argument("--max-records-inline", type=int, default=200)
 
+    eic = subparsers.add_parser("eic", help="提取一个离子的 EIC（提取离子色谱）")
+    _add_common(eic)
+    _add_convert_options(eic)
+    eic.add_argument("--mz", type=float, required=True, help="离子中心 m/z（Th）")
+    eic.add_argument(
+        "--ppm",
+        type=float,
+        default=None,
+        help="相对容差（ppm）：窗口半宽 = mz × ppm × 1e-6，缺省 10。"
+        "标称质量 / 单位分辨数据不要用缺省值（框不住任何峰），改给 --tol-da",
+    )
+    eic.add_argument(
+        "--tol-da",
+        type=float,
+        default=None,
+        help="绝对容差（Da）：窗口半宽 = tolDa；给了它就不使用 ppm。与 --ppm 互斥",
+    )
+    eic.add_argument(
+        "--label", default=None, help="曲线名字（缺省由 m/z 生成，如 mz100.05）"
+    )
+    eic.add_argument(
+        "--scan-ms-level",
+        type=int,
+        default=None,
+        help="只看这一级数的谱（1=MS1，2=MS2）。缺省时：文件只有一级就用它，多于一级则拒答",
+    )
+    eic.add_argument("--combine", choices=("sum", "max"), default="sum")
+    eic.add_argument("--rt-min", type=float, default=None)
+    eic.add_argument("--rt-max", type=float, default=None)
+    eic.add_argument("--stride", type=int, default=1)
+    eic.add_argument("--top-n", type=int, default=5)
+    eic.add_argument("--no-csv", action="store_true")
+
     return parser
 
 
@@ -248,6 +282,24 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 mz_max=args.mz_max,
                 write_csv=not args.no_csv,
                 max_records_inline=args.max_records_inline,
+                **_convert_kwargs(args),
+            )
+
+        if args.command == "eic":
+            return service.eic(
+                args.source,
+                mz=args.mz,
+                output_dir=args.output_dir,
+                ppm=args.ppm,
+                tol_da=args.tol_da,
+                label=args.label,
+                scan_ms_level=args.scan_ms_level,
+                combine=args.combine,
+                rt_min=args.rt_min,
+                rt_max=args.rt_max,
+                stride=args.stride,
+                top_n=args.top_n,
+                write_csv=not args.no_csv,
                 **_convert_kwargs(args),
             )
 

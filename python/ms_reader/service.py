@@ -21,8 +21,9 @@ from .converter import (
     mzml_output_path,
 )
 from .d_metadata import read_d_metadata
+from .eic import extract_eic
 from .errors import MsError
-from .export import write_scans_csv, write_spectrum_csv, write_tic_csv
+from .export import write_eic_csv, write_scans_csv, write_spectrum_csv, write_tic_csv
 from .formats import detect_source_format, is_mzml_input, unsupported_message
 from .mzml_reader import (
     MzmlCache,
@@ -34,13 +35,16 @@ from .mzml_reader import (
     tic_curve,
 )
 from .msaccess import read_run_summary
-from .paths import derived_dir, resolve_output_dir, safe_name
+from .paths import derived_dir, ensure_dir, resolve_output_dir, safe_name
 
 # 一次性内联回传的峰数上限：超过这个数量必须落盘，避免撑爆上下文。
 # 这个值与工具 schema 里 `maxInlinePeaks` 声明的默认值必须一致，否则模型看到的
 # 是"声称 200、实际按别的数走"的错位。
 DEFAULT_TOP_N = 20
 MAX_INLINE_PEAKS = 200
+
+#: EIC 回传里内联的最强点数上限。与工具 schema 里 `topN` 声明的默认值必须一致（同一个理由）。
+DEFAULT_EIC_TOP_N = 5
 
 
 def _canonical(value: object) -> object:
@@ -72,6 +76,23 @@ def _query_digest(payload: dict[str, object]) -> str:
     canonical = {key: _canonical(value) for key, value in payload.items()}
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:8]
+
+
+def _write_query_sidecar(csv_path: Path, payload: dict[str, object]) -> str:
+    """把查询快照写到 CSV 旁边（``<csv>.query.json``），返回它的绝对路径。
+
+    没有它，一份 ``eic_mz100.05_1a2b3c4d.csv`` 就**无法自证**它对应哪个 m/z 窗口、哪一级数、
+    什么容差——文件名里的签名是哈希，读不出内容。既有工具曾有同样的缺口（结果里没有窗口），
+    本工具不重复它。
+    """
+
+    target = csv_path.with_suffix(".query.json")
+    ensure_dir(target.parent)
+    target.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    return str(target.resolve())
 
 
 def _is_mzml(path: Path) -> bool:
@@ -459,6 +480,128 @@ class MsService:
             )
             target = derived_dir(output_dir, handle.path) / f"scans_{signature}.csv"
             result["csvPath"] = write_scans_csv(target, records)
+
+        if conversion.get("status") not in (None, "input-is-mzml"):
+            result["conversion"] = {
+                key: conversion.get(key)
+                for key in ("status", "mzmlPath", "elapsedS", "verification")
+            }
+        return result
+
+    def eic(
+        self,
+        source: str | Path,
+        *,
+        mz: float,
+        output_dir: str | Path | None = None,
+        ppm: float | None = None,
+        tol_da: float | None = None,
+        label: str | None = None,
+        scan_ms_level: int | None = None,
+        combine: str = "sum",
+        rt_min: float | None = None,
+        rt_max: float | None = None,
+        stride: int = 1,
+        top_n: int = DEFAULT_EIC_TOP_N,
+        write_csv: bool = True,
+        **options: object,
+    ) -> dict[str, object]:
+        """提取**一个**离子的 EIC，并落盘 9 列 CSV + 查询 sidecar。
+
+        多离子 = 多次调用：同一份文件、同一组过滤参数下，两次调用的 ``rtAxisDigest`` 相同、
+        两份 CSV 的 ``retentionTimeMin`` 逐点相同，可以直接叠图或逐点运算；摘要不同就不该做
+        逐点运算（脚本应先比对摘要，而不是插值对齐——插值会造出没测过的点）。
+        """
+
+        handle, conversion = self._handle(source, output_dir, **options)
+        result = extract_eic(
+            handle,
+            mz=mz,
+            ppm=ppm,
+            tol_da=tol_da,
+            scan_ms_level=scan_ms_level,
+            combine=combine,
+            rt_min=rt_min,
+            rt_max=rt_max,
+            stride=stride,
+            top_n=top_n,
+        )
+        # 曲线数组只用于落盘，不进回传：几千个点塞进上下文就是噪音。
+        retention: np.ndarray = result.pop("retentionTimes")  # type: ignore[assignment]
+        intensity: np.ndarray = result.pop("intensity")  # type: ignore[assignment]
+        window_peaks: np.ndarray = result.pop("windowPeakCount")  # type: ignore[assignment]
+        scan_peaks: np.ndarray = result.pop("scanPeakCount")  # type: ignore[assignment]
+
+        query = dict(result["query"])  # type: ignore[arg-type]
+        if label is not None and str(label).strip():
+            query["label"] = str(label).strip()
+        result["query"] = query
+        result["mzmlPath"] = str(handle.path)
+
+        warnings = [str(item) for item in result.get("warnings") or []]
+        warnings.extend(handle.warnings)
+        if conversion.get("warnings"):
+            warnings.extend(str(item) for item in conversion["warnings"])  # type: ignore[index]
+        result["warnings"] = list(dict.fromkeys(warnings))
+
+        if write_csv:
+            signature = _query_digest(
+                {
+                    "mz": query["mz"],
+                    "ppm": query["ppm"],
+                    "tolDa": query["tolDa"],
+                    "label": query["label"],
+                    "scanMsLevel": query["scanMsLevel"],
+                    "combine": query["combine"],
+                    "rtMin": query["rtMin"],
+                    "rtMax": query["rtMax"],
+                    "stride": query["stride"],
+                }
+            )
+            # 文件名带可读前缀（谁是谁一眼看得出）；label 也在签名里，所以改名字不会覆盖旧文件。
+            target = derived_dir(output_dir, handle.path) / (
+                f"eic_{safe_name(str(query['label']))}_{signature}.csv"
+            )
+            rows = [
+                (
+                    query["label"],
+                    query["mz"],
+                    query["scanMsLevel"],
+                    query["windowLow"],
+                    query["windowHigh"],
+                    float(retention_time),
+                    float(value),
+                    int(window_peak),
+                    int(scan_peak),
+                )
+                for retention_time, value, window_peak, scan_peak in zip(
+                    retention.tolist(),
+                    intensity.tolist(),
+                    window_peaks.tolist(),
+                    scan_peaks.tolist(),
+                )
+            ]
+            result["csvPath"] = write_eic_csv(target, rows)
+            sidecar: dict[str, object] = {
+                "tool": "ms_eic",
+                "csvPath": str(target.resolve()),
+                "mzml": {
+                    "path": str(handle.path),
+                    "mtime": handle.source_mtime,
+                    "sizeBytes": handle.source_size,
+                },
+                "query": query,
+                "rtAxisDigest": result.get("rtAxisDigest"),
+                "rtAxisDigestRecipe": result.get("rtAxisDigestRecipe"),
+            }
+            if conversion.get("status") not in (None, "input-is-mzml"):
+                sidecar["conversion"] = {
+                    key: conversion.get(key)
+                    for key in ("status", "mzmlPath", "elapsedS", "verification")
+                }
+            result["csvQueryPath"] = _write_query_sidecar(
+                Path(str(result["csvPath"])), sidecar
+            )
 
         if conversion.get("status") not in (None, "input-is-mzml"):
             result["conversion"] = {

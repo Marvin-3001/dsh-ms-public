@@ -1,0 +1,50 @@
+{
+  "pointCount": 12,
+  "scansTotal": 12,
+  "scansSkippedOtherLevels": 0,
+  "scansSkippedOutsideRt": 0,
+  "rtStartMin": 1.1,
+  "rtEndMin": 1.65,
+  "apexRetentionTimeMin": 1.32,
+  "apexIntensity": 45678.0,
+  "totalIntensity": 234567.0,
+  "maxIntensity": 45678.0,
+  "pointsWithPeak": 7,
+  "pointsWithoutPeak": 4,
+  "pointsEmptyScan": 1,
+  "peaksInWindowTotal": 9,
+  "windowPeakCountMedian": 1.0,
+  "windowPeakCountMax": 2,
+  "nearestPeakPpmMedian": 245.0,
+  "rtAxisDigest": "1a2b3c4d",
+  "scanLevelVerified": true,
+  "scanLevelUnreadableScans": 0,
+  "findings": [
+    {
+      "code": "tolerance_covers_neighbour_peaks",
+      "detail": "2 peaks inside one window were summed."
+    }
+  ],
+  "warnings": [],
+  "topPoints": [[1.31, 45678.0]],
+  "query": {
+    "mz": 100.05,
+    "label": "mz100.05",
+    "ppm": 10.0,
+    "tolDa": null,
+    "toleranceSource": "default-ppm",
+    "windowLow": 100.04899,
+    "windowHigh": 100.05101,
+    "scanMsLevel": 1,
+    "scanLevelSource": "auto",
+    "combine": "sum",
+    "rtMin": null,
+    "rtMax": null,
+    "stride": 1,
+    "topN": 5
+  },
+  "rtAxisDigestRecipe": "sha1(scanMsLevel + \"|\" + stride + \"|\" + join(\";\", retentionTimeMin as %.6f))[:8]",
+  "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
+  "csvPath": "C:\\work\\out\\run1_sample\\eic_mz100.05_1a2b3c4d.csv",
+  "csvQueryPath": "C:\\work\\out\\run1_sample\\eic_mz100.05_1a2b3c4d.query.json"
+}
