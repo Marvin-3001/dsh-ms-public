@@ -546,6 +546,83 @@ class ScansServiceTests(unittest.TestCase):
             _, rows = read_csv(result["csvPath"])
             self.assertEqual(len(rows), 60)
 
+    def test_conversion_warnings_reach_the_scans_result(self) -> None:
+        # C7-a：同一个转换结果换个工具读，不该少几条警告——`ms_tic` /
+        # `ms_spectrum` / `ms_eic` 都会把转换的 warnings 并进返回，`ms_scans` 原先漏了。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mzml = root / "fake.mzML"
+            mzml.write_bytes(b"x")
+            handle = make_handle(mzml, (1.0, 1.1), (1.0, 2.0))
+            service = MsService(cache=FakeCache(handle))
+            conversion = {"status": "converted", "warnings": ["[合成] 转换告警"]}
+
+            with patch.object(
+                MsService, "_resolve_mzml", return_value=(mzml, conversion)
+            ):
+                with patch(
+                    "ms_reader.mzml_reader.read_spectrum_by_index",
+                    side_effect=lambda _handle, _index: (
+                        np.array([100.0]),
+                        np.array([1.0]),
+                        1,
+                        None,
+                    ),
+                ):
+                    result = service.scans(mzml, output_dir=root / "out")
+
+            self.assertIn("[合成] 转换告警", result["warnings"])
+
+    def test_a_conversion_warning_already_on_the_handle_is_not_repeated(self) -> None:
+        # 两处出现同一句话时只留一条：重复会让调用方以为遇到了两次问题。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mzml = root / "fake.mzML"
+            mzml.write_bytes(b"x")
+            handle = make_handle(mzml, (1.0,), (1.0,))
+            handle.warnings.append("同一句话")
+            service = MsService(cache=FakeCache(handle))
+            conversion = {"status": "converted", "warnings": ["同一句话"]}
+
+            with patch.object(
+                MsService, "_resolve_mzml", return_value=(mzml, conversion)
+            ):
+                with patch(
+                    "ms_reader.mzml_reader.read_spectrum_by_index",
+                    side_effect=lambda _handle, _index: (
+                        np.array([100.0]),
+                        np.array([1.0]),
+                        1,
+                        None,
+                    ),
+                ):
+                    result = service.scans(mzml, output_dir=root / "out")
+
+            self.assertEqual(result["warnings"].count("同一句话"), 1)
+
+    def test_a_passthrough_input_adds_no_conversion_warning(self) -> None:
+        # 负例：输入本身就是 mzML（`input-is-mzml`，转换结果里没有 warnings 键），
+        # 这条改动不该让它多出任何东西。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mzml = root / "fake.mzML"
+            mzml.write_bytes(b"x")
+            handle = make_handle(mzml, (1.0,), (1.0,))
+            service = MsService(cache=FakeCache(handle))
+
+            with patch(
+                "ms_reader.mzml_reader.read_spectrum_by_index",
+                side_effect=lambda _handle, _index: (
+                    np.array([100.0]),
+                    np.array([1.0]),
+                    1,
+                    None,
+                ),
+            ):
+                result = service.scans(mzml, output_dir=root / "out")
+
+            self.assertEqual(result["warnings"], [])
+
 
 class DerivedCsvIdentityTests(unittest.TestCase):
     """派生 CSV 的身份：不同查询不能覆盖同一个文件（P0-2）。"""

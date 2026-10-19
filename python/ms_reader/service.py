@@ -474,6 +474,14 @@ class MsService:
             result["records"] = records[::step]
             result["recordsOmitted"] = len(records) - len(result["records"])
 
+        # 转换的警告与 `ms_tic` / `ms_spectrum` / `ms_eic` 同口径：并进顶层 `warnings`
+        # （去重保序）。同一个转换结果换个工具读，不该少几条警告。
+        if conversion.get("warnings"):
+            existing = result.get("warnings")
+            assert isinstance(existing, list)
+            merged = [*existing, *(str(item) for item in conversion["warnings"])]
+            result["warnings"] = list(dict.fromkeys(merged))
+
         if write_csv:
             signature = _query_digest(
                 {"stride": stride, "mzMin": mz_min, "mzMax": mz_max}

@@ -303,8 +303,9 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   要用于计算请以 `csvPath` 为准。
 - **`keepMsLevels` 请求了厂商基准里没有的级数时**（例如一份全 MS1 的数据传 `keepMsLevels=2`），
   产物是**没有任何谱的空 mzML**，这种情况会单独报出来，而不是当成校验通过。
-- **`ms_scans` 目前不把转换警告并进返回**（`ms_tic` 与 `ms_spectrum` 会并）。同一个转换结果
-  换个工具读会少几条警告。
+- **凡是会触发转换的工具，都把 msconvert 的警告带进 `warnings`**
+  （`ms_convert`、`ms_tic`、`ms_spectrum`、`ms_eic`、`ms_scans`）：同一个转换结果换个工具读，
+  看到的警告一致。
 
 ## 参与开发
 
