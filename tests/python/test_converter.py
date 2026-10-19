@@ -968,5 +968,164 @@ class UnownedCacheTests(unittest.TestCase):
         self.assertIn("disk full", " ".join(str(item) for item in result["warnings"]))
 
 
+class MsconvertWarningTests(unittest.TestCase):
+    """msconvert 自己打印的 warning 必须到得了调用方。
+
+    实测（C7 坑一）：过滤器顺序错时 msconvert 会打印
+    ``[SpectrumList_PeakPicker] Warning: vendor peakPicking requested, but peakPicking is not
+    the first filter.``，但**退出码仍是 0、文件照写**——所以"退出码 + 文件存在"两条判据
+    都发现不了，只有这条 warning 是信号。插件原先只把它留在 ``logTail``（最后 15 行的
+    截断视图，且不落盘），``warnings`` 里一个字都没有。
+    """
+
+    #: 实测的原文（本机 msconvert 3.0.25229）。
+    PEAK_WARNING = (
+        "[SpectrumList_PeakPicker] Warning: vendor peakPicking requested, but peakPicking "
+        "is not the first filter. Since the vendor DLLs can only operate directly on raw "
+        "data, this filter will likely not have any effect."
+    )
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.d_dir = make_fake_d(self.root, scans=3)
+        self.out = self.root / "out"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _fake_msconvert(self, *, stdout: str = "", stderr: str = ""):
+        def fake_run(command, **_kwargs):
+            out_dir = Path(command[command.index("-o") + 1])
+            name = command[command.index("--outfile") + 1]
+            (out_dir / name).write_bytes(b"partial")
+            return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr=stderr)
+
+        return fake_run
+
+    def _convert(self, *, stdout: str = "", stderr: str = "", overwrite: bool = True):
+        with patch("ms_reader.converter.find_msconvert", return_value=Path("msconvert")):
+            with patch(
+                "ms_reader.converter.subprocess.run",
+                side_effect=self._fake_msconvert(stdout=stdout, stderr=stderr),
+            ):
+                return convert_to_mzml(
+                    self.d_dir, self.out, overwrite=overwrite
+                )
+
+    def _warnings(self, result) -> list[str]:
+        return [str(item) for item in result.get("warnings") or []]
+
+    def test_a_warning_on_stderr_reaches_the_result(self) -> None:
+        result = self._convert(stderr=f"{self.PEAK_WARNING}\n")
+
+        self.assertIn(self.PEAK_WARNING, self._warnings(result))
+
+    def test_a_warning_on_stdout_is_collected_too(self) -> None:
+        # 实测这一条走 stderr，但 msconvert 的日志并不保证只从一条流出来，
+        # 所以两条流都要扫——按流挑着读，迟早会漏掉一条真正重要的。
+        result = self._convert(stdout=f"{self.PEAK_WARNING}\n")
+
+        self.assertIn(self.PEAK_WARNING, self._warnings(result))
+
+    def test_a_repeated_warning_line_is_reported_once(self) -> None:
+        result = self._convert(stderr=f"{self.PEAK_WARNING}\n{self.PEAK_WARNING}\n")
+
+        self.assertEqual(self._warnings(result).count(self.PEAK_WARNING), 1)
+
+    def test_many_warnings_are_capped_and_counted(self) -> None:
+        lines = "\n".join(f"Warning: synthetic {index}" for index in range(1, 13))
+
+        result = self._convert(stderr=lines + "\n")
+
+        warnings = self._warnings(result)
+        reported = [item for item in warnings if item.startswith("Warning: synthetic")]
+        self.assertEqual(len(reported), 10, warnings)
+        self.assertTrue(any("另有 2 条" in item for item in warnings), warnings)
+
+    def test_a_clean_run_gains_no_warning(self) -> None:
+        result = self._convert()
+
+        self.assertEqual(
+            [item for item in self._warnings(result) if "Warning" in item], []
+        )
+        # logTail 的既有契约不变：它仍然是日志尾部的一份副本。
+        self.assertIn("logTail", result)
+
+    def test_the_warning_is_recorded_and_replayed_when_the_cache_is_reused(self) -> None:
+        first = self._convert(stderr=f"{self.PEAK_WARNING}\n")
+        self.assertIn(self.PEAK_WARNING, self._warnings(first))
+
+        sidecar = _sidecar_path(Path(str(first["mzmlPath"])))
+        recorded = json.loads(sidecar.read_text(encoding="utf-8"))
+        self.assertIn(self.PEAK_WARNING, recorded.get("msconvertWarnings") or [])
+
+        # 同一份数据、同样的选项、不 overwrite ⇒ 复用。警告不能因为走了缓存就消失，
+        # 否则「同一份数据重跑是否得到同一结论」在这里不成立。
+        second = self._convert(stderr="", overwrite=False)  # 复用路径不会再起 msconvert
+        self.assertEqual(second["status"], "reused")
+        self.assertIn(self.PEAK_WARNING, self._warnings(second))
+
+    def test_an_old_sidecar_without_the_field_still_reuses(self) -> None:
+        first = self._convert(stderr=f"{self.PEAK_WARNING}\n")
+        sidecar = _sidecar_path(Path(str(first["mzmlPath"])))
+        payload = json.loads(sidecar.read_text(encoding="utf-8"))
+        payload.pop("msconvertWarnings", None)  # 改前写下的 sidecar 没有这个键
+        sidecar.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        second = self._convert(overwrite=False)
+
+        self.assertEqual(second["status"], "reused")
+        self.assertEqual(self._warnings(second), [])
+
+
+class FilterChainInvariantTests(unittest.TestCase):
+    """过滤器链的顺序是**不变量**，不是构造上的巧合。
+
+    msconvert 要求 vendor 质心化居于首位；顺序一旦被改坏，产物会静默退化成 profile
+    数据（实测每谱点数 298 → 37 644）。插件内造不出反例，所以这里把顺序钉死。
+    """
+
+    @staticmethod
+    def _filters(args: list[str]) -> list[str]:
+        return [
+            args[index + 1] for index, token in enumerate(args) if token == "--filter"
+        ]
+
+    def test_peak_picking_is_first_and_zero_samples_last_for_every_combination(self):
+        for picker in ("vendor", "cwt", "true"):
+            for keep in (None, "2"):
+                for threshold in (None, ("absolute", 500.0)):
+                    with self.subTest(picker=picker, keep=keep, threshold=threshold):
+                        args = build_filter_args(
+                            peak_picking=picker,
+                            keep_ms_levels=keep,
+                            threshold_mode=threshold[0] if threshold else None,
+                            threshold_value=threshold[1] if threshold else None,
+                        )
+                        filters = self._filters(args)
+
+                        self.assertTrue(
+                            filters[0].startswith(f"peakPicking {picker}"), filters
+                        )
+                        self.assertEqual(filters[-1], "zeroSamples removeExtra", filters)
+
+    def test_centroiding_off_means_no_peak_picking_filter_at_all(self) -> None:
+        args = build_filter_args(
+            peak_picking="none",
+            keep_ms_levels="2",
+            threshold_mode="absolute",
+            threshold_value=500,
+        )
+
+        filters = self._filters(args)
+
+        self.assertFalse(
+            [item for item in filters if item.startswith("peakPicking")], filters
+        )
+        self.assertEqual(filters[0], "msLevel 2", filters)
+        self.assertEqual(filters[-1], "zeroSamples removeExtra", filters)
+
+
 if __name__ == "__main__":
     unittest.main()

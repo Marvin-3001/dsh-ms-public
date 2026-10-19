@@ -187,6 +187,21 @@ def build_filter_args(
     :returns: 交替出现的 ``--filter`` 与过滤器字符串。
     :raises MsError: 任一取值不在白名单内，int_set 写法无法解析，
         或 ``peak_picking="none"`` 与显式 ``ms_level`` 同时给出。
+
+    **已知坑（两条，都是实测的）：**
+
+    1. ``vendor`` 必须居于过滤器链**首位**。msconvert 帮助原文：vendor 质心化
+       ``IT MUST BE THE FIRST FILTER IN ANY LIST OF FILTERS``。本函数按构造方式
+       保证这一点（``peakPicking`` 永远是第一个 ``append``），**顺序是有意的**：
+       以后要加过滤器，放在它之后。顺序被破坏时 msconvert **不会让转换失败**——
+       它只打印一条 warning、照常写出文件，而产物会退化成 profile 数据
+       （实测每谱点数 298 → 37 644、文件 0.25 → 5.08 MiB）。那条 warning 现在由
+       :func:`_msconvert_warnings` 回传给调用方，不要把它当成"可以忽略的提示"。
+    2. ``scanTime`` 的时间范围单位是**秒**，与插件内部一律使用的**分钟**不同
+       （帮助原文 ``<scan_time_range> is a time range, specified in seconds``；
+       示例 ``scanTime [60,119.99]`` 才是第二分钟）。**本插件当前不产出该过滤器**，
+       所以这里没有可校验的输入；将来若要加，必须显式换算并校验，不要照抄
+       ``retentionTimeMin`` 的分钟。
     """
 
     if peak_picking not in _PEAK_PICKING_CHOICES:
@@ -523,7 +538,10 @@ def convert_to_mzml(
                         "message": "已存在同名 mzML，且转换选项一致，直接复用；需要重转请传 overwrite=true。",
                         "verification": recorded.get("verification")
                         or {"checked": False, "reason": "sidecar 里没有校验结论。"},
-                        "warnings": [],
+                        # msconvert 的警告随产物一起回放：同一次转换的产物，第二次
+                        # 读它时不该"警告凭空消失"，否则「重跑是否同结论」不成立。
+                        # 改前写下的 sidecar 没有这个键，按空表读。
+                        "warnings": _sidecar_warnings(recorded),
                     }
         else:
             # 走到这里说明目标路径上的 mzML **没有可用的来源 sidecar**（缺失、损坏，
@@ -584,6 +602,8 @@ def convert_to_mzml(
     elapsed = time.perf_counter() - started
 
     log_tail = _log_tail(completed.stdout, completed.stderr)
+    # 退出码与文件存在性都发现不了警告（msconvert 的警告不改退出码），所以单独收一份。
+    msconvert_warnings = _msconvert_warnings(completed.stdout, completed.stderr)
 
     # 实测的静默失败模式：退出码 0 但根本没写文件。所以先看文件在不在。
     if not partial_path.exists():
@@ -634,6 +654,17 @@ def convert_to_mzml(
         _discard_partial(partial_path)
         raise
 
+    # msconvert 自己说的警告排在校验结论前面：它是**这次执行**的直接证词，
+    # 而下面那些是插件对产物的推断。只在成功路径上放——失败时 warning 已经
+    # 跟着 logTail 进了 MsError 的消息，没有第二个读者。
+    if msconvert_warnings:
+        existing = result.get("warnings")
+        result["warnings"] = (
+            [*msconvert_warnings, *existing]
+            if isinstance(existing, list)
+            else list(msconvert_warnings)
+        )
+
     # 校验全部通过：现在才让最终名出现。改名在前、写 sidecar 在后——sidecar 是"最终名上
     # 那份文件属于谁 + 它的校验结论"，它不能描述一份还没就位的文件。
     _publish(partial_path, output_path)
@@ -662,7 +693,9 @@ def convert_to_mzml(
         )
         result["warnings"] = [note, *existing] if isinstance(existing, list) else [note]
 
-    sidecar_error = _write_sidecar(output_path, source_path, result)
+    sidecar_error = _write_sidecar(
+        output_path, source_path, result, msconvert_warnings
+    )
     if sidecar_error is not None:
         warning = (
             "sidecar 写入失败，下一次调用无法确认这份 mzML 的归属、会重新转换："
@@ -681,6 +714,41 @@ def _log_tail(stdout: str | None, stderr: str | None, lines: int = 15) -> str:
     merged = "\n".join(part for part in (stdout, stderr) if part)
     stripped = [line for line in merged.splitlines() if line.strip()]
     return "\n".join(stripped[-lines:])
+
+
+#: msconvert 自己打印的警告。实测（过滤器顺序被破坏时）形如
+#: ``[SpectrumList_PeakPicker] Warning: vendor peakPicking requested, but peakPicking is
+#: not the first filter. ...``——它**不改退出码、照常写出文件**，所以"退出码 0 + 文件存在"
+#: 这两条判据都发现不了它，而 ``log_tail`` 只保留最后 15 行、也不落盘。
+_WARNING_LINE = re.compile(r"\bWarning\b", re.IGNORECASE)
+
+#: ``warnings`` 里最多逐条列出几条 msconvert 警告（见 :func:`_msconvert_warnings`）。
+_MAX_CONVERTER_WARNINGS = 10
+
+
+def _msconvert_warnings(
+    stdout: str | None, stderr: str | None, limit: int = _MAX_CONVERTER_WARNINGS
+) -> list[str]:
+    """取出 msconvert 打印的警告行（按出现顺序去重）。
+
+    两条流都要扫：实测那条 PeakPicker 警告走 stderr，但 msconvert 的日志并不保证
+    只从一条流出来——按流挑着读，迟早会漏掉一条真正重要的。
+
+    :param limit: 最多逐条回报几条；超出的只报条数。一份刷屏的日志不该把
+        ``warnings`` 撑大，而调用方真正要的是"有没有警告、是哪一条"。
+    :returns: 警告行原文（可能为空）。
+    """
+
+    merged = "\n".join(part for part in (stdout, stderr) if part)
+    found: list[str] = []
+    for line in merged.splitlines():
+        text = line.strip()
+        if text and _WARNING_LINE.search(text) and text not in found:
+            found.append(text)
+    if len(found) > limit:
+        extra = len(found) - limit
+        return [*found[:limit], f"另有 {extra} 条 msconvert 警告未逐条列出。"]
+    return found
 
 
 def _verify_against_source(
@@ -862,6 +930,13 @@ def _read_sidecar(sidecar: Path) -> dict[str, object]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _sidecar_warnings(recorded: dict[str, object]) -> list[str]:
+    """从 sidecar 里取回 msconvert 的警告；没有这个键（改前写的）就是空表。"""
+
+    stored = recorded.get("msconvertWarnings")
+    return [str(item) for item in stored] if isinstance(stored, list) else []
+
+
 def count_spectra(mzml_path: str | Path) -> int | None:
     """快速统计 mzML 的谱图数。
 
@@ -884,10 +959,15 @@ def count_spectra(mzml_path: str | Path) -> int | None:
 
 
 def _write_sidecar(
-    output_path: Path, source_path: Path, result: dict[str, object]
+    output_path: Path,
+    source_path: Path,
+    result: dict[str, object],
+    msconvert_warnings: list[str] | None = None,
 ) -> str | None:
     """记录来源指纹，供下次判断能否复用。
 
+    :param msconvert_warnings: 本次转换 msconvert 打印的警告行，写进 sidecar 供
+        复用路径原样回放（否则第二次调用会"警告凭空消失"）。
     :returns: 失败原因；``None`` 表示写成功。写失败不再是"无所谓"：sidecar 是
         复用判定的**身份凭据**，没有它下一次调用会判"无法确认归属"而重新转换。
     """
@@ -901,6 +981,7 @@ def _write_sidecar(
         "msconvertPath": result.get("msconvertPath"),
         "filters": result.get("filters"),
         "conversionFlags": result.get("conversionFlags"),
+        "msconvertWarnings": list(msconvert_warnings or []),
         "verification": result.get("verification"),
         "mzml": {
             "path": str(output_path),
