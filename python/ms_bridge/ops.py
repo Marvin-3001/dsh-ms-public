@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ms_reader.errors import MsError
+from ms_reader.proteowizard import locate_msconvert
 from ms_reader.service import DEFAULT_EIC_TOP_N, MAX_INLINE_PEAKS, MsService
 
 # 常驻 worker 复用同一个服务实例，因而复用 mzML 句柄缓存。
@@ -69,12 +70,21 @@ def _convert_options(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def op_ping(args: dict[str, Any]) -> dict[str, Any]:
-    """探活：确认 worker 起得来、pymzML 装得上。"""
+    """探活：确认 worker 起得来、pymzML 装得上，并回报 msconvert 是否可定位。
+
+    ``msconvert`` 这一段让 JS 侧在**第一次用到本插件**时就能提醒"本机转不了
+    厂商原始数据"，而不必等用户去转换（方案 §6 D2=甲）。它只报事实，不抛错：
+    worker 本身在两种情况下都工作正常。
+    """
 
     from ms_reader.pymzml_support import import_pymzml
 
     pymzml = import_pymzml()
-    return {"ok": True, "pymzmlVersion": str(pymzml.__version__)}
+    return {
+        "ok": True,
+        "pymzmlVersion": str(pymzml.__version__),
+        "msconvert": locate_msconvert().facts(),
+    }
 
 
 def op_probe(args: dict[str, Any]) -> dict[str, Any]:

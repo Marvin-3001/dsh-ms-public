@@ -28,6 +28,11 @@ from ms_reader.export import (
 )
 from ms_reader.mzml_reader import MzmlHandle
 from ms_reader.paths import default_output_dir, derived_dir, resolve_output_dir, safe_name
+from ms_reader.proteowizard import (
+    STATUS_FOUND_IN_INSTALL_DIR,
+    STATUS_NOT_FOUND,
+    MSConvertLocation,
+)
 from ms_reader.service import MsService
 
 
@@ -373,6 +378,46 @@ class ProbeTests(unittest.TestCase):
             MsService().probe("Z:/nope.d")
 
         self.assertEqual(caught.exception.code, "PATH_NOT_FOUND")
+
+    def test_probe_reports_a_usable_conversion_without_warning(self) -> None:
+        # 本机的常态（标准安装目录命中、不在 PATH 上）：结果里说明来源，
+        # 但不追加 warning——每次探针都喊一句会变成噪音。
+        location = MSConvertLocation(
+            STATUS_FOUND_IN_INSTALL_DIR,
+            Path("C:/Tools/ProteoWizard 3.0.25229/msconvert.exe"),
+            "install-dir",
+            "3.0.25229",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = make_fake_d(root, scans=87)
+            with patch("ms_reader.service.locate_msconvert", return_value=location):
+                result = MsService().probe(d_dir, output_dir=root / "out")
+
+        self.assertTrue(result["conversion"]["available"])
+        self.assertEqual(result["conversion"]["status"], STATUS_FOUND_IN_INSTALL_DIR)
+        self.assertEqual(result["conversion"]["source"], "install-dir")
+        self.assertFalse(result["conversion"]["onPath"])
+        self.assertIn("不在 PATH 上", result["conversion"]["detail"])
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(result["scans"], 87)
+
+    def test_probe_warns_about_a_missing_msconvert_and_still_reports_metadata(self) -> None:
+        # 缺 msconvert 时探针仍要能用：元数据照常返回，warning 说清"只有峰读不了"。
+        location = MSConvertLocation(STATUS_NOT_FOUND, None, None, None)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = make_fake_d(root, scans=87)
+            with patch("ms_reader.service.locate_msconvert", return_value=location):
+                result = MsService().probe(d_dir, output_dir=root / "out")
+
+        self.assertFalse(result["conversion"]["available"])
+        self.assertEqual(result["conversion"]["status"], STATUS_NOT_FOUND)
+        self.assertEqual(result["scans"], 87)
+        self.assertTrue(
+            any("没找到 msconvert" in warning for warning in result["warnings"]),
+            result["warnings"],
+        )
 
 
 class TicServiceTests(unittest.TestCase):

@@ -83,5 +83,18 @@ class OpConvertTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "MISSING_ARGUMENT")
 
 
+class OpPingTests(unittest.TestCase):
+    def test_ping_reports_msconvert_facts(self) -> None:
+        # 握手时要能顺带说清"这台机器能不能转"：只报事实，不因为缺工具而失败。
+        result = ops.op_ping({})
+
+        self.assertTrue(result["ok"])
+        self.assertIn("pymzmlVersion", result)
+        self.assertEqual(
+            set(result["msconvert"]),
+            {"available", "status", "source", "onPath", "version"},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

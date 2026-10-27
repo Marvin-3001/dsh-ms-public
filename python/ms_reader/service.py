@@ -36,6 +36,7 @@ from .mzml_reader import (
 )
 from .msaccess import read_run_summary
 from .paths import derived_dir, ensure_dir, resolve_output_dir, safe_name
+from .proteowizard import conversion_warning, describe_conversion, locate_msconvert
 
 # 一次性内联回传的峰数上限：超过这个数量必须落盘，避免撑爆上下文。
 # 这个值与工具 schema 里 `maxInlinePeaks` 声明的默认值必须一致，否则模型看到的
@@ -161,6 +162,10 @@ class MsService:
         安捷伦 ``.d`` 走文件自带 XML（瞬时、零依赖）；Thermo ``.raw`` 走
         ``msaccess run_summary``（要起子进程，但能拿到机型/序列号/MS1 数/RT 范围）；
         mzML 则打开并给出谱图数、RT 范围与峰数概况。
+
+        厂商原始数据的结果里还有 ``conversion``：这份数据要拿到"峰"必须转换，
+        而这里直接说明此刻能不能转、用哪一份 msconvert（拿不到时不报错，只在
+        ``warnings`` 里说一声）。
         """
 
         source_path = Path(source).expanduser()
@@ -190,6 +195,21 @@ class MsService:
                 "UNSUPPORTED_INPUT",
                 unsupported_message(source_path, source_format, action="读取"),
             )
+
+        # 这份数据要拿到"峰"就必须先转换：把"转换此刻可不可用"直接放进探针结果，
+        # 而不是等用户调 ms_spectrum 才报错（方案 §4.2 B2）。
+        # 可用时不追加 warning——每台能用的机器都喊一句会变成噪音；
+        # 但来源与是否在 PATH 上仍然写进 conversion 块，避免"静默用了某一份"。
+        location = locate_msconvert(msconvert_path)
+        metadata["conversion"] = {
+            "available": location.available,
+            "status": location.status,
+            "source": location.source,
+            "onPath": location.on_path,
+            "detail": describe_conversion(location),
+        }
+        if not location.available:
+            metadata.setdefault("warnings", []).append(conversion_warning(location))
 
         cached_mzml = mzml_output_path(source_path, output_dir)
         metadata["cachedMzml"] = {

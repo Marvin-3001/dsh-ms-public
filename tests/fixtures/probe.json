@@ -31,6 +31,13 @@
   "sizeMb": 32.28,
   "lastWriteTime": "2000-01-01T00:00:00+00:00",
   "warnings": [],
+  "conversion": {
+    "available": true,
+    "status": "found_in_install_dir",
+    "source": "install-dir",
+    "onPath": false,
+    "detail": "msconvert 不在 PATH 上，用的是安装目录里的副本"
+  },
   "cachedMzml": {
     "path": "C:\\work\\out\\run1_sample.mzML",
     "exists": true,

@@ -15,6 +15,13 @@
   "rtEndMin": 1.5,
   "sizeMb": 12.5,
   "warnings": [],
+  "conversion": {
+    "available": true,
+    "status": "found_in_install_dir",
+    "source": "install-dir",
+    "onPath": false,
+    "detail": "msconvert 不在 PATH 上，用的是安装目录里的副本"
+  },
   "cachedMzml": {
     "path": "C:\\work\\out\\data_sample.mzML",
     "exists": true,

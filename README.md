@@ -16,8 +16,8 @@
 
 | 工具 | 作用 |
 |---|---|
-| `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、峰数统计与 apex。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
-| `ms_convert` | 调用本机 msconvert 把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
+| `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、峰数统计与 apex。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
+| `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC 与**逐谱母离子信息**，完整表格落盘 CSV |
@@ -50,6 +50,42 @@
 
 **`msconvert`由用户自己安装**：官方下载页
 <https://proteowizard.sourceforge.io/download.html>。
+
+
+## 没有 msconvert 时
+
+msconvert 是**唯一**的转换路径：本插件不做离线解码，也不自己合成 mzML。没有它时：
+
+| 输入 | 还能做什么 | 做不了什么 |
+|---|---|---|
+| 安捷伦 `.d` | `ms_probe` 读元数据（扫描数、RT 范围、采集状态、机型、样品名） | 任何"峰"：`ms_convert`、`ms_spectrum`、`ms_tic`、`ms_eic`、`ms_scans` |
+| Thermo `.raw` | 无——它的元数据来自 `msaccess`，与 msconvert 同一个安装包 | 同上 |
+| 已有 `.mzML` | 全部读取类工具 | 不需要转换，因此也不需要 msconvert |
+
+`ms_probe` 对 `.d` / `.raw` 的返回里带一个 `conversion` 块，直接说明这台机器能不能转、
+用的是哪一份 msconvert、不能转时是为什么——不必等到调 `ms_spectrum` 才发现缺工具。
+第一次调用任一工具时，日志里也会出现一行说明（只在拿不到 msconvert 时出现）。
+
+**它从哪里找 msconvert**，按顺序：
+
+1. 你显式给的 `msconvertPath`（工具参数或插件配置）；
+2. 环境变量 `MSCONVERT_PATH`；
+3. `PATH`；
+4. 标准安装目录：Windows 上是 `%LOCALAPPDATA%\Apps`、`Program Files`、
+   `Program Files (x86)` 下的 `ProteoWizard*`。
+
+第 1、2 项是**声明**：给了却不存在会直接报错，**不会**改用机器上别的 msconvert——否则
+一个版本 pin 会被悄悄换掉。找不到时的报错会列出查过哪些位置，并说明怎么指路。
+
+**装好了却仍找不到**（例如装在 `D:\Tools\ProteoWizard`）时，用 `msconvertPath` 指过去：
+
+```yaml
+- id: ms
+  config:
+    msconvertPath: D:\Tools\ProteoWizard\msconvert.exe
+```
+
+`msconvert` 与 `msaccess` 由你自己安装，本插件不打包、不下载它们。
 
 
 ## 安装
