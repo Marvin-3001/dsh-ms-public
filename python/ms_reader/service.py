@@ -20,10 +20,17 @@ from .converter import (
     expected_spectra,
     mzml_output_path,
 )
+from .chromatogram import catalog, curve, find, inline_entries
 from .d_metadata import read_d_metadata
 from .eic import extract_eic
 from .errors import MsError
-from .export import write_eic_csv, write_scans_csv, write_spectrum_csv, write_tic_csv
+from .export import (
+    write_chromatogram_catalog_csv,
+    write_eic_csv,
+    write_scans_csv,
+    write_spectrum_csv,
+    write_tic_csv,
+)
 from .formats import detect_source_format, is_mzml_input, unsupported_message
 from .mzml_reader import (
     MzmlCache,
@@ -46,6 +53,15 @@ MAX_INLINE_PEAKS = 200
 
 #: EIC 回传里内联的最强点数上限。与工具 schema 里 `topN` 声明的默认值必须一致（同一个理由）。
 DEFAULT_EIC_TOP_N = 5
+
+#: `ms_chromatogram` 的 `list` 内联条数默认值。工具返回值有 7000 字符的渲染上限，
+#: 一条目录项的 JSON（`JSON.stringify(…, null, 2)`，带缩进）约 250 字符，扣掉外壳与
+#: warnings 之后 20 条是安全的上限；完整表总是落 CSV。
+#: 与工具 schema 里 `limit` 声明的默认值必须一致（同一个理由）。
+DEFAULT_CHROMATOGRAM_LIMIT = 20
+
+#: `ms_chromatogram` 的 `get` 内联点数默认值。与工具 schema 里 `topN` 的默认值一致。
+DEFAULT_CHROMATOGRAM_TOP_N = 5
 
 
 def _canonical(value: object) -> object:
@@ -313,9 +329,21 @@ class MsService:
                 f"source_kind 只能是 'chromatogram' 或 'spectra'，收到 {source_kind!r}。",
             )
         handle, conversion = self._handle(source, output_dir, **options)
-        retention_time, intensity, warnings = tic_curve(
-            handle, source=source_kind, mz_min=mz_min, mz_max=mz_max
-        )
+        try:
+            retention_time, intensity, warnings = tic_curve(
+                handle, source=source_kind, mz_min=mz_min, mz_max=mz_max
+            )
+        except MsError as error:
+            if source_kind == "spectra" and error.code == "NO_SPECTRA":
+                # 调用方已经在 ms_tic 里了，再让它"用 ms_tic 取 TIC"没有意义：
+                # 说清是**这次请求的来源**选错，而不是这份文件没东西可读。
+                raise MsError(
+                    "NO_SPECTRA",
+                    f"{error.message}"
+                    "（本次请求的 sourceKind='spectra'；这份文件没有谱可求和，"
+                    "改用 sourceKind='chromatogram' 就能取到它自带的 TIC。）",
+                ) from error
+            raise
 
         apex_index = int(np.argmax(intensity))
         result: dict[str, object] = {
@@ -356,6 +384,118 @@ class MsService:
                 derived_dir(output_dir, handle.path) / f"tic_{source_kind}_{signature}.csv"
             )
             result["csvPath"] = write_tic_csv(target, retention_time, intensity)
+
+        if conversion.get("status") not in (None, "input-is-mzml"):
+            result["conversion"] = {
+                key: conversion.get(key)
+                for key in ("status", "mzmlPath", "elapsedS", "verification")
+            }
+        return result
+
+    def chromatograms(
+        self,
+        source: str | Path,
+        *,
+        output_dir: str | Path | None = None,
+        mode: str = "list",
+        chromatogram_id: str | None = None,
+        chromatogram_index: int | None = None,
+        limit: int = DEFAULT_CHROMATOGRAM_LIMIT,
+        top_n: int = DEFAULT_CHROMATOGRAM_TOP_N,
+        write_csv: bool = True,
+        **options: object,
+    ) -> dict[str, object]:
+        """列出 ``chromatogramList``，或取其中一条的完整曲线。
+
+        MRM/SRM、SIM 这类采集把每条 transition 写成一条色谱：Q1/Q3/CE 挂在色谱上，
+        谱图里只剩一个点。所以``list`` 回的目录是"有哪些 transition"，``get`` 回的是
+        其中一条的曲线（落 CSV）。
+
+        :param mode: ``list``（默认）或 ``get``。
+        :param chromatogram_id: ``get`` 用，比如 ``"SRM SIC 87,46"``。
+        :param chromatogram_index: ``get`` 用，0 基；与 id 二选一。
+        :param limit: ``list`` 内联条数上限；完整目录总是落 CSV。
+        :param top_n: ``get`` 内联的最强点数；完整曲线落 CSV。
+        :raises MsError: ``BAD_CHROMATOGRAM_MODE`` / ``CHROMATOGRAM_NOT_FOUND`` /
+            ``BAD_CHROMATOGRAM_SELECTOR``。
+        """
+
+        if mode not in ("list", "get"):
+            raise MsError(
+                "BAD_CHROMATOGRAM_MODE",
+                f"mode 只能是 'list' 或 'get'，收到 {mode!r}。",
+            )
+
+        handle, conversion = self._handle(source, output_dir, **options)
+        entries = catalog(handle)
+
+        warnings: list[str] = list(handle.warnings)
+        if not entries:
+            warnings.append("这份 mzML 里没有色谱图：chromatogramList 不存在或为空。")
+
+        if mode == "list":
+            shown = inline_entries(entries, limit)
+            result: dict[str, object] = {
+                "mode": "list",
+                "mzmlPath": str(handle.path),
+                "spectrumCount": handle.scan_count,
+                "chromatogramCount": len(entries),
+                "entries": shown,
+                "entriesOmitted": max(0, len(entries) - len(shown)),
+            }
+            if write_csv and entries:
+                # 目录内容只取决于文件本身，所以文件名不带参数签名——同一份数据永远是同一个名字。
+                target = derived_dir(output_dir, handle.path) / "chromatograms_catalog.csv"
+                result["catalogCsvPath"] = write_chromatogram_catalog_csv(
+                    target, [entry.to_dict() for entry in entries]
+                )
+        else:
+            entry = find(
+                handle, chromatogram_id=chromatogram_id, index=chromatogram_index
+            )
+            time_axis, intensity = curve(handle, entry)
+            result = {
+                "mode": "get",
+                "mzmlPath": str(handle.path),
+                **entry.to_dict(),
+            }
+            count = min(max(1, top_n), int(time_axis.size))
+            order = np.argsort(intensity)[::-1][:count]
+            result["topPoints"] = [
+                [round(float(time_axis[i]), 6), round(float(intensity[i]), 6)]
+                for i in sorted(order.tolist(), key=lambda i: float(time_axis[i]))
+            ]
+            if write_csv:
+                signature = _query_digest({"chromatogramId": entry.id})
+                target = (
+                    derived_dir(output_dir, handle.path)
+                    / f"chromatogram_{safe_name(entry.id)}_{signature}.csv"
+                )
+                # 曲线就是时间×强度两列，和 TIC 同一个形状，直接复用同一个写出函数。
+                result["csvPath"] = write_tic_csv(target, time_axis, intensity)
+                sidecar: dict[str, object] = {
+                    "tool": "ms_chromatogram",
+                    "csvPath": str(target.resolve()),
+                    "mzml": {
+                        "path": str(handle.path),
+                        "mtime": handle.source_mtime,
+                        "sizeBytes": handle.source_size,
+                    },
+                    "chromatogram": entry.to_dict(),
+                    "columns": ["retentionTimeMin", "intensity"],
+                }
+                if conversion.get("status") not in (None, "input-is-mzml"):
+                    sidecar["conversion"] = {
+                        key: conversion.get(key)
+                        for key in ("status", "mzmlPath", "elapsedS", "verification")
+                    }
+                result["csvQueryPath"] = _write_query_sidecar(
+                    Path(str(result["csvPath"])), sidecar
+                )
+
+        if conversion.get("warnings"):
+            warnings.extend(str(item) for item in conversion["warnings"])  # type: ignore[index]
+        result["warnings"] = list(dict.fromkeys(warnings))
 
         if conversion.get("status") not in (None, "input-is-mzml"):
             result["conversion"] = {

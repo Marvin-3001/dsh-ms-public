@@ -128,6 +128,79 @@ def write_tic_csv(
     )
 
 
+def write_chromatogram_catalog_csv(
+    path: str | Path, entries: Sequence[dict[str, object]]
+) -> str:
+    """写出色谱目录：一条色谱一行，列序固定。
+
+    列是"谁 + 哪条 transition + 什么量"三段：``id``/``type`` 说明这是什么通道；
+    ``q1``/``q3``/``collisionEnergy`` 是 MRM/SRM 的三元组（非 MRM 色谱全为空单元格——
+    空表示"文件没记这个信息"，**不是** 0）；``intensityUnit`` 说明这条曲线的强度是什么
+    物理量（MS 色谱是 detector counts，泵压是 pascal，不能跨色谱相加）。
+
+    ``id`` 里可能带逗号（实测本机 SRM 色谱的 id 形如 ``SRM SIC 87,46``），
+    所以必须走 :mod:`csv` 写，不能手工拼字符串。
+    """
+
+    header = (
+        "index",
+        "id",
+        "type",
+        "typeAccession",
+        "intensityUnit",
+        "q1",
+        "q3",
+        "collisionEnergy",
+        "polarity",
+        "points",
+        "rtStartMin",
+        "rtEndMin",
+        "apexRetentionTimeMin",
+        "apexIntensity",
+    )
+    rows = [
+        (
+            entry.get("index"),
+            entry.get("id"),
+            entry.get("type"),
+            entry.get("typeAccession"),
+            entry.get("intensityUnit"),
+            entry.get("q1"),
+            entry.get("q3"),
+            entry.get("collisionEnergy"),
+            entry.get("polarity"),
+            entry.get("points"),
+            entry.get("rtStartMin"),
+            entry.get("rtEndMin"),
+            entry.get("apexRetentionTimeMin"),
+            entry.get("apexIntensity"),
+        )
+        for entry in entries
+    ]
+    return write_rows_csv(
+        path,
+        header,
+        rows,
+        # 逐列对齐表头：index / id / type / points / polarity 不是浮点列。
+        float_formats=(
+            None,
+            None,
+            None,
+            None,
+            None,
+            MZ_FORMAT,
+            MZ_FORMAT,
+            INTENSITY_FORMAT,
+            None,
+            None,
+            RETENTION_TIME_FORMAT,
+            RETENTION_TIME_FORMAT,
+            RETENTION_TIME_FORMAT,
+            INTENSITY_FORMAT,
+        ),
+    )
+
+
 def write_eic_csv(path: str | Path, rows: Iterable[Sequence[object]]) -> str:
     """写出一条 EIC：固定 9 列，列序固定。
 

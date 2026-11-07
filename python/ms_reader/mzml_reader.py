@@ -11,12 +11,17 @@
   因此必须由调用方显式选择，并把差异如实报出来。
 * **空谱是真实存在的**：实测 87 张谱里有 1 张 0 个峰。
   所以遇到空谱只记录并告警，不当作错误。
+* **0 张谱不等于坏文件**：实测一份 MRM 产物的 306,585 B mzML 里没有 ``spectrumList``，
+  只有 ``chromatogramList``（1 条 TIC + 46 条 SRM SIC）。所以"没有任何谱"只对**谱类**
+  读取（扫谱、取谱、EIC）是拒答理由，对 `probe`/`tic`/`ms_chromatogram` 不是——
+  那种文件照样能读，只是读的不是谱。判据见 :func:`no_spectra_message`。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 import time
 from typing import Any, Sequence
 
@@ -46,10 +51,19 @@ class MzmlHandle:
     #: 索引时"级数标注缺失或非法、被缺省记成 MS1"的谱数。
     #: 0 表示每一张谱的级数都是**读出来的**；非 0 表示"只有一种级数"可能是"我们没读到级数"。
     unreadable_level_scans: int = 0
+    #: 文件里 ``chromatogramList`` 的条目数。``None`` 表示**没数**，不是 0——
+    #: 有谱的文件上 pymzML 给不出这个数（它只在两者之一处停下），不去替它猜。
+    chromatogram_count: int | None = None
     _tic_chromatogram: tuple[np.ndarray, np.ndarray] | None = None
     _tic_from_spectra: tuple[np.ndarray, np.ndarray] | None = None
     #: 派生曲线的缓存（目前是 EIC）：同一份数据上反复问同一个问题时不必再遍历一遍全部谱。
     _derived_cache: dict[str, Any] = field(default_factory=dict)
+    #: 色谱目录与曲线缓存（由 :mod:`ms_reader.chromatogram` 填充）——按文件懒加载：
+    #: 建谱图索引时不碰它们，只有真的要色谱时才付一次流式遍历的代价。
+    _chromatogram_catalog: Any = None
+    _chromatogram_curves: dict[str, Any] = field(default_factory=dict)
+    #: 曲线缓存是否因为总量超过上限而停止缓存（真时 ``chromatogram`` 会自己再读一遍）。
+    _chromatogram_curves_capped: bool = False
 
     @property
     def scan_count(self) -> int:
@@ -109,6 +123,86 @@ class MzmlCache:
         self._handles.clear()
 
 
+#: ``chromatogramList`` 的计数属性，以及"一个 chromatogram 开标签"。两者都可能带命名
+#: 空间前缀，所以按**标签名**匹配而不是按完整标签；``<chromatogramList`` 不会被
+#: ``_CHROM_OPEN`` 命中（``chromatogram`` 后面跟的是 ``List``，不是空白或 ``>``）。
+_CHROM_LIST_COUNT = re.compile(rb'chromatogramList[^>]*\bcount="(\d+)"')
+_CHROM_OPEN = re.compile(rb'<[A-Za-z0-9_.-]*:?chromatogram[\s>]')
+
+#: 流式数标签时块与块之间保留的重叠字节数：一个标签可能正好被 1 MiB 的分块切断。
+_SCAN_OVERLAP = 64
+
+
+def chromatogram_count_from_bytes(path: str | Path) -> int | None:
+    """从文件字节里数 ``chromatogramList`` 的条目数（流式，不建 XML 树）。
+
+    只在 pymzML 报不出数时才用——它有谱的时候一律返回 ``None``：``_init_iter`` 停在
+    ``spectrumList`` 上就不再往下看。而"到底有没有色谱图"恰恰是判断"0 张谱是坏文件
+    还是纯色谱图文件"所需的唯一事实。
+
+    :returns: 条目数；``None`` 表示文件读不出来（**不是** 0）。
+    """
+
+    declared: int | None = None
+    opened = 0
+    try:
+        with Path(path).open("rb") as handle:
+            tail = b""
+            while True:
+                chunk = handle.read(1 << 20)
+                if not chunk:
+                    break
+                data = tail + chunk
+                if declared is None:
+                    match = _CHROM_LIST_COUNT.search(data)
+                    if match:
+                        declared = int(match.group(1))
+                opened += len(_CHROM_OPEN.findall(data))
+                tail = data[-_SCAN_OVERLAP:]
+    except OSError:
+        return None
+    # count 属性是作者自己声明的，优先采信；没有它才退回数开标签。
+    return declared if declared is not None else opened
+
+
+def no_spectra_message(
+    path: str | Path, chromatogram_count: int | None = None
+) -> str:
+    """0 张谱时的统一说法：先说清"这里有什么"，再说"该用哪个工具"。
+
+    措辞**必须**分两支：实测那份 MRM 产物是完整的（306,585 B、47 条色谱图），缺的不是
+    数据而是本插件的读取能力，所以对它说"请重新转换"是错的方向；只有既没有谱也没有
+    色谱图时才像截断或空文件。
+    """
+
+    if chromatogram_count:
+        return (
+            f"{path} 里没有谱（0 张谱 / {chromatogram_count} 条色谱图）。"
+            "MRM/SRM、SIM 这类采集把每条 transition 写成了一条色谱，不在谱图里："
+            "用 ms_chromatogram 列出或取曲线，用 ms_tic 取 TIC。"
+            "谱类读取（ms_scans / ms_spectrum / ms_eic）在这份数据上没有可读的内容；"
+            "如果这份数据本该有谱，那这次转换确实出了问题。"
+        )
+    if chromatogram_count == 0:
+        return (
+            f"{path} 里既没有谱也没有色谱图；"
+            "如果这是空文件或被截断的转换结果，请重新转换。"
+        )
+    return (
+        f"{path} 里没有读取到任何带保留时间的质谱数据；"
+        "如果这是空文件或被截断的转换结果，请重新转换。"
+    )
+
+
+def require_spectra(handle: MzmlHandle) -> None:
+    """谱类读取的前置条件：0 张谱就拒答，并把"该用什么"写进消息里。"""
+
+    if handle.scan_count == 0:
+        raise MsError(
+            "NO_SPECTRA", no_spectra_message(handle.path, handle.chromatogram_count)
+        )
+
+
 def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
     """遍历一次 mzML，建立 (RT, 谱图 ID, ms level) 索引。"""
 
@@ -142,12 +236,31 @@ def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
         ms_levels.append(level)
 
     if not retention_times:
-        close_reader(reader)
-        raise MsError(
-            "NO_SPECTRA",
-            f"{path} 里没有读取到任何带保留时间的质谱数据；"
-            "如果这是空文件或被截断的转换结果，请重新转换。",
+        # 0 张谱**不一定是坏文件**：纯色谱图 mzML（MRM/SIM 的产物）本来就没有 spectrum。
+        # 只有"既没有谱也没有色谱图"才是拒答的理由。判据用文件字节数出来，
+        # 因为 pymzML 在有谱时不给色谱图数、在无谱时给——正好是这里需要的那个方向。
+        chromatograms = chromatogram_count_from_bytes(path)
+        if not chromatograms:
+            close_reader(reader)
+            raise MsError("NO_SPECTRA", no_spectra_message(path, chromatograms))
+        # reader 留着：`ms_tic` 的色谱旁路（`reader["TIC"]`）走的是它，与遍历无关——
+        # 实测遍历到 StopIteration 之后它已重开了文件句柄，仍可随机取。
+        handle = MzmlHandle(
+            path=path,
+            reader=reader,
+            retention_times=np.asarray([], dtype=float),
+            spectrum_ids=np.asarray([], dtype=object),
+            ms_levels=np.asarray([], dtype=int),
+            source_mtime=mtime,
+            source_size=size,
+            chromatogram_count=chromatograms,
         )
+        handle.warnings.append(
+            f"这是一份纯色谱图 mzML：0 张谱、{chromatograms} 条色谱图。"
+            "ms_scans / ms_spectrum / ms_eic 在这里没有可读的内容；"
+            "用 ms_chromatogram 列出或取曲线，用 ms_tic 取 TIC。"
+        )
+        return handle
 
     handle = MzmlHandle(
         path=path,
@@ -187,7 +300,8 @@ def describe_scan_levels(handle: MzmlHandle) -> str:
             f"MS{level}: {int(np.count_nonzero(mask))} 张 "
             f"(RT {float(times.min()):.4f}–{float(times.max()):.4f} min)"
         )
-    return "；".join(parts)
+    # 空表不能返回 ""：调用方会把它拼进"级数分布是：{}"，得到一句读不通的话。
+    return "；".join(parts) if parts else "（没有谱）"
 
 
 def select_scan_level(handle: MzmlHandle, requested: int | None) -> tuple[int, str]:
@@ -198,10 +312,13 @@ def select_scan_level(handle: MzmlHandle, requested: int | None) -> tuple[int, s
     m/z 是母离子、MS2 里同一个 m/z 是碎片——却每一级都不报错，所以这里不猜。
 
     :returns: ``(level, source)``；``source`` 是 ``auto`` 或 ``explicit``。
-    :raises MsError: ``BAD_MS_LEVEL``（< 1，含 0：本插件没有"全部级数"这一档）、
-        ``MS_LEVEL_NOT_PRESENT``、``MSLEVEL_AMBIGUOUS``。
+    :raises MsError: ``NO_SPECTRA``（文件里一张谱都没有）、``BAD_MS_LEVEL``
+        （< 1，含 0：本插件没有"全部级数"这一档）、``MS_LEVEL_NOT_PRESENT``、
+        ``MSLEVEL_AMBIGUOUS``。
     """
 
+    # 0 张谱时不能往下走：`levels` 会是空表，于是"没有级数"被说成"多个级数"（实测原样）。
+    require_spectra(handle)
     levels = present_scan_levels(handle)
     if requested is not None:
         wanted = int(requested)
@@ -483,7 +600,12 @@ def read_spectrum_by_index(
 
 
 def tic_from_chromatogram(handle: MzmlHandle) -> tuple[np.ndarray, np.ndarray]:
-    """读取 mzML 里自带的 TIC 色谱。"""
+    """读取 mzML 里自带的 TIC 色谱。
+
+    "自带 TIC"在本插件里指 **id 恰好是 ``TIC``** 的那条色谱（pymzML 的
+    ``__getitem__`` 就是这么匹配的）。id 换了名字（``TIC 1``、``Total Ion Current``）
+    就找不到——那时 ``ms_chromatogram`` 仍能列出它（它按 chromatogramList 走，不看 id）。
+    """
 
     if handle._tic_chromatogram is not None:
         return handle._tic_chromatogram
@@ -492,10 +614,19 @@ def tic_from_chromatogram(handle: MzmlHandle) -> tuple[np.ndarray, np.ndarray]:
         chromatogram = handle.reader["TIC"]
         peaks = np.asarray(chromatogram.peaks(), dtype=float).reshape(-1, 2)
     except Exception as error:  # noqa: BLE001 - 不同文件缺 TIC 的报错类型不一
+        if handle.scan_count == 0:
+            advice = (
+                "这个文件里没有谱，所以也不能改用 source='spectra' 求和；"
+                "请用 ms_chromatogram list 看它到底有哪些色谱图。"
+            )
+        else:
+            advice = (
+                "可以改用 source='spectra' 把每张谱的强度求和来得到 TIC；"
+                "如果这份数据有别的色谱图（不是 id=TIC 的那种），用 ms_chromatogram 列出来。"
+            )
         raise MsError(
             "NO_TIC",
-            "这个 mzML 里没有 TIC 色谱。可以改用 source='spectra' "
-            "把每张谱的强度求和来得到 TIC。",
+            "这个 mzML 里没有 id 恰好是 'TIC' 的色谱。" + advice,
         ) from error
 
     if peaks.size == 0:
@@ -518,8 +649,14 @@ def tic_from_spectra(
     mz_min: float | None = None,
     mz_max: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """把每张谱的强度求和当作 TIC。"""
+    """把每张谱的强度求和当作 TIC。
 
+    :raises MsError: ``NO_SPECTRA``——0 张谱时**不返回空曲线**。返回空曲线会让
+        :func:`compare_tic_sources` 在 ``max()`` 上空数组抛 ``ValueError``（实测），
+        而"没有谱"是能被说清的事，不该退化成内部错误。
+    """
+
+    require_spectra(handle)
     cacheable = mz_min is None and mz_max is None
     if cacheable and handle._tic_from_spectra is not None:
         return handle._tic_from_spectra
@@ -582,7 +719,11 @@ def tic_curve(
         )
 
     if retention_time.size == 0:
-        raise MsError("NO_TIC", "TIC 曲线为空。")
+        raise MsError(
+            "NO_TIC",
+            f"source={source!r} 拿到的 TIC 曲线是空的（0 个点）。"
+            "如果是 0 张谱的文件，请改看色谱图（ms_chromatogram）。",
+        )
     return retention_time, intensity, warnings
 
 
@@ -781,6 +922,9 @@ def select_scan(
         )
     if not np.isfinite(target_rt):
         raise MsError("BAD_RETENTION_TIME", "target_rt 必须是有限数值。")
+    # 先挡 0 张谱：否则下面的 RT 范围警告会对空数组求 min()，抛出一个非 MsError 的
+    # ValueError（实测），到 worker 里就变成没有信息量的 INTERNAL。
+    require_spectra(handle)
 
     warnings: list[str] = []
     rt_min = float(handle.retention_times.min())
@@ -977,10 +1121,13 @@ def scan_overview(
 
     :param stride: 抽样步长；1 表示逐张都读。
     :returns: 含 ``records``（落盘用）与统计量的字典。
+    :raises MsError: ``NO_SPECTRA``——0 张谱时拒答。一张返回 0 行的表看起来像"枚举成功、
+        这个文件里就是没有扫描点"，而真相会是"这份数据是色谱图，没有谱可枚举"。
     """
 
     if stride < 1:
         raise MsError("BAD_STRIDE", "stride 至少为 1。")
+    require_spectra(handle)
 
     records: list[dict[str, object]] = []
     empty_scans = 0
@@ -1034,16 +1181,35 @@ def scan_overview(
 
 
 def summarize_mzml(handle: MzmlHandle, *, deep: bool = True) -> dict[str, object]:
-    """给出一个 mzML 的整体概况（供 probe 使用）。"""
+    """给出一个 mzML 的整体概况（供 probe 使用）。
+
+    ``chromatogramCount`` 是**数出来**的，不是从谱图推断的：有谱的文件上 pymzML 给不出
+    这个数，只能扫一遍文件字节（实测 34 MB 约 0.03 s、100 MB 约 0.18 s）。浅层
+    （``deep=False``）不扫，此时该字段是 ``None``（= 没数），**不是** 0。
+    """
 
     retention_times = handle.retention_times
     intervals = np.diff(retention_times)
+    empty = handle.scan_count == 0
+
+    chromatogram_count = handle.chromatogram_count
+    if chromatogram_count is None and deep:
+        chromatogram_count = chromatogram_count_from_bytes(handle.path)
+
     summary: dict[str, object] = {
         "kind": "mzml",
         "path": str(handle.path),
         "spectrumCount": handle.scan_count,
-        "rtStartMin": float(retention_times.min()),
-        "rtEndMin": float(retention_times.max()),
+        "chromatogramCount": chromatogram_count,
+        "dataKind": (
+            "empty"
+            if empty and not chromatogram_count
+            else "chromatogram-only"
+            if empty
+            else "spectra"
+        ),
+        "rtStartMin": None if empty else float(retention_times.min()),
+        "rtEndMin": None if empty else float(retention_times.max()),
         "medianScanIntervalMin": (
             float(np.median(intervals)) if intervals.size else None
         ),
@@ -1051,6 +1217,9 @@ def summarize_mzml(handle: MzmlHandle, *, deep: bool = True) -> dict[str, object
         "sizeMb": round(handle.source_size / (1024 * 1024), 2),
         "warnings": list(handle.warnings),
     }
+    if empty:
+        # 没有谱就没有"峰数/apex"可报，这些键整块不出现——填 0 会被读成"测出来是 0"。
+        return summary
     if deep:
         started = time.perf_counter()
         overview = scan_overview(handle, stride=max(1, handle.scan_count // 500))

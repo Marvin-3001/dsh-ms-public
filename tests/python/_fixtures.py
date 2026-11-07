@@ -1,8 +1,18 @@
-"""构造测试用的假安捷伦 ``.d`` 目录，让元数据相关的测试不依赖真实数据。"""
+"""构造测试用的假数据：安捷伦 ``.d`` 目录，以及真实写出的小 mzML。
+
+mzML 这一份是**真的写到磁盘上**、真的由 pymzML 解析的——因为这次要测的形状
+（没有 ``spectrumList``、只有 ``chromatogramList``）用 mock 根本造不出来：它不是
+"某个函数返回什么"，而是"文件里有哪些 XML 元素"。
+"""
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
+import zlib
+from typing import Sequence
+
+import numpy as np
 
 _MSTS = """<?xml version="1.0" encoding="utf-8"?>
 <TimeSegments>
@@ -115,3 +125,161 @@ def make_fake_d(
     if with_peak:
         (acq / "MSPeak.bin").write_bytes(b"\x00" * 512)
     return d_dir
+
+
+# --------------------------------------------------------------------------
+# 真实的小 mzML：spectrumList / chromatogramList 都能按需造
+# --------------------------------------------------------------------------
+
+_MZML_HEADER = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<mzML xmlns="http://psi.hupo.org/ms/mzml" version="1.1.0">\n'
+    '<run id="run1">\n'
+)
+
+#: mzML 里"强度"这个数组的单位随通道而变：MS 色谱是计数值，泵压是 pascal。
+#: 夹具默认用计数值，需要别的单位时由调用方传 ``unit``。
+DETECTOR_COUNTS = ("MS", "MS:1000131", "number of detector counts")
+PASCAL = ("UO", "UO:0000110", "pascal")
+
+
+def _encode(values: Sequence[float]) -> str:
+    """64 位浮点 + zlib + base64：msconvert 的默认写法，也是 pymzML 能解的写法。"""
+
+    raw = np.asarray(values, dtype="<f8").tobytes()
+    return base64.b64encode(zlib.compress(raw)).decode("ascii")
+
+
+def _binary_array(
+    name: str,
+    accession: str,
+    values: Sequence[float],
+    unit: tuple[str, str, str] | None = None,
+) -> str:
+    encoded = _encode(values)
+    unit_attr = ""
+    if unit is not None:
+        cv_ref, unit_accession, unit_name = unit
+        unit_attr = (
+            f' unitCvRef="{cv_ref}" unitAccession="{unit_accession}" unitName="{unit_name}"'
+        )
+    return (
+        f'<binaryDataArray encodedLength="{len(encoded)}">'
+        '<cvParam cvRef="MS" accession="MS:1000523" name="64-bit float" value=""/>'
+        '<cvParam cvRef="MS" accession="MS:1000574" name="zlib compression" value=""/>'
+        f'<cvParam cvRef="MS" accession="{accession}" name="{name}" value=""{unit_attr}/>'
+        f"<binary>{encoded}</binary>"
+        "</binaryDataArray>"
+    )
+
+
+def _spectrum_xml(index: int, retention_time: float, mz: float, intensity: float) -> str:
+    return (
+        f'<spectrum index="{index}" id="scan={index + 1}" defaultArrayLength="1">'
+        '<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="1"/>'
+        f'<cvParam cvRef="MS" accession="MS:1000016" name="scan start time" '
+        f'value="{retention_time}" unitCvRef="UO" unitAccession="UO:0000031" unitName="minute"/>'
+        '<binaryDataArrayList count="2">'
+        f'{_binary_array("m/z array", "MS:1000514", [mz])}'
+        f'{_binary_array("intensity array", "MS:1000515", [intensity], DETECTOR_COUNTS)}'
+        "</binaryDataArrayList>"
+        "</spectrum>"
+    )
+
+
+def _chromatogram_xml(index: int, spec: dict[str, object]) -> str:
+    identifier = spec.get("id")
+    id_attr = "" if identifier is None else f' id="{identifier}"'
+    time_axis = spec["time"]  # type: ignore[index]
+    intensity = spec["intensity"]  # type: ignore[index]
+    type_accession = str(spec.get("type_accession", "MS:1001473"))
+    type_name = str(spec.get("type_name", "selected reaction monitoring chromatogram"))
+
+    precursor = ""
+    q1 = spec.get("q1")
+    ce = spec.get("ce")
+    if q1 is not None or ce is not None:
+        inner = ""
+        if q1 is not None:
+            inner += (
+                '<isolationWindow><cvParam cvRef="MS" accession="MS:1000827" '
+                f'name="isolation window target m/z" value="{q1}"/></isolationWindow>'
+            )
+        if ce is not None:
+            inner += (
+                '<activation><cvParam cvRef="MS" accession="MS:1000045" '
+                f'name="collision energy" value="{ce}"/></activation>'
+            )
+        precursor = f"<precursor>{inner}</precursor>"
+
+    product = ""
+    q3 = spec.get("q3")
+    if q3 is not None:
+        product = (
+            '<product><isolationWindow><cvParam cvRef="MS" accession="MS:1000827" '
+            f'name="isolation window target m/z" value="{q3}"/></isolationWindow></product>'
+        )
+
+    unit = spec.get("unit", DETECTOR_COUNTS)
+    return (
+        f'<chromatogram index="{index}"{id_attr} defaultArrayLength="{len(intensity)}">'  # type: ignore[arg-type]
+        f'<cvParam cvRef="MS" accession="{type_accession}" name="{type_name}" value=""/>'
+        f"{precursor}{product}"
+        '<binaryDataArrayList count="2">'
+        f'{_binary_array("time array", "MS:1000595", time_axis, ("UO", "UO:0000031", "minute"))}'  # type: ignore[arg-type]
+        f'{_binary_array("intensity array", "MS:1000515", intensity, unit)}'  # type: ignore[arg-type]
+        "</binaryDataArrayList>"
+        "</chromatogram>"
+    )
+
+
+def make_mzml(
+    path: Path,
+    *,
+    spectra: Sequence[tuple[float, float, float]] = (),
+    chromatograms: Sequence[dict[str, object]] = (),
+    with_empty_spectrum_list: bool = False,
+    chromatogram_list_count: int | None = None,
+) -> Path:
+    """写一份真实的小 mzML。
+
+    :param path: 目标文件。
+    :param spectra: ``(retention_time, mz, intensity)``；每个各写一张单峰 MS1 谱。
+    :param chromatograms: 每项是 ``{id, time, intensity, q1?, q3?, ce?, type_accession?,
+        type_name?, unit?}``；``id=None`` 表示故意漏掉 id（测"坏条目"分支）。
+    :param with_empty_spectrum_list: 写出 ``<spectrumList count="0"/>``。这一档与"根本没有
+        spectrumList 元素"不同：pymzML 会停在 spectrumList 上，于是它**报不出**色谱图数，
+        只能靠插件自己扫文件字节——正是要靠测试钉住的那条分支。
+    :param chromatogram_list_count: 改掉 ``chromatogramList`` 声明里的 count（测"声明的数
+        与解析出的条数不一致"时哪个被采信）。
+    :returns: 写出的路径。
+    """
+
+    parts: list[str] = [_MZML_HEADER]
+
+    if spectra or with_empty_spectrum_list:
+        entries = "".join(
+            _spectrum_xml(index, retention_time, mz, intensity)
+            for index, (retention_time, mz, intensity) in enumerate(spectra)
+        )
+        parts.append(f'<spectrumList count="{len(spectra)}">{entries}</spectrumList>\n')
+
+    if chromatograms or chromatogram_list_count is not None:
+        declared = (
+            len(chromatograms)
+            if chromatogram_list_count is None
+            else chromatogram_list_count
+        )
+        body = "".join(
+            _chromatogram_xml(index, spec)
+            for index, spec in enumerate(chromatograms)
+        )
+        parts.append(
+            f'<chromatogramList count="{declared}">{body}</chromatogramList>\n'
+        )
+
+    parts.append("</run>\n</mzML>\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(parts), encoding="utf-8")
+    return path
+

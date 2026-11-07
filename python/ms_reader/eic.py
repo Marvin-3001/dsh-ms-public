@@ -212,11 +212,16 @@ def _compute_curve(
     scans_skipped_outside_rt = int(np.count_nonzero(inside_level & ~inside_rt))
 
     if points.size == 0:
+        inside = times[inside_level]
+        detail = (
+            f"本文件 MS{scan_ms_level} 的 RT 范围是 "
+            f"{float(inside.min()):.4f}–{float(inside.max()):.4f} min。"
+            if inside.size
+            else "本文件没有该级数的谱。"
+        )
         raise MsError(
             "RT_RANGE_EMPTY",
-            "按 ms level 与保留时间过滤之后一张谱都不剩，没有曲线可算。"
-            f"本文件 MS{scan_ms_level} 的 RT 范围是 "
-            f"{float(times[inside_level].min()):.4f}–{float(times[inside_level].max()):.4f} min。",
+            "按 ms level 与保留时间过滤之后一张谱都不剩，没有曲线可算。" + detail,
         )
 
     retention = times[points].copy()

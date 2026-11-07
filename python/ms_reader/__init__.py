@@ -11,6 +11,8 @@
 * :func:`ms_reader.converter.convert_to_mzml` —— 调 msconvert 转换并校验。
 * :func:`ms_reader.mzml_reader.tic_curve` —— 取 TIC。
 * :func:`ms_reader.mzml_reader.spectrum_at` —— 取任意保留时间的质谱。
+* :func:`ms_reader.chromatogram.catalog` —— 列出 ``chromatogramList``（MRM/SIM 的
+  transition 就在这里，不在谱图里）。
 * :class:`ms_reader.service.MsService` —— 上面几件事的组合，供 bridge 与 CLI 用。
 
 本包不包含同位素识别，也不包含任何绘图。
@@ -18,6 +20,13 @@
 
 from __future__ import annotations
 
+from .chromatogram import (
+    ChromatogramEntry,
+    catalog,
+    curve,
+    find,
+    inline_entries,
+)
 from .converter import (
     build_filter_args,
     convert_d_to_mzml,
@@ -30,7 +39,13 @@ from .converter import (
 )
 from .d_metadata import read_d_metadata
 from .errors import MsError
-from .export import write_rows_csv, write_scans_csv, write_spectrum_csv, write_tic_csv
+from .export import (
+    write_chromatogram_catalog_csv,
+    write_rows_csv,
+    write_scans_csv,
+    write_spectrum_csv,
+    write_tic_csv,
+)
 from .formats import (
     SourceFormat,
     detect_source_format,
@@ -57,23 +72,28 @@ from .proteowizard import find_msaccess
 from .service import MsService
 
 __all__ = [
+    "ChromatogramEntry",
     "MsError",
     "MsService",
     "MzmlCache",
     "MzmlHandle",
     "SourceFormat",
     "build_filter_args",
+    "catalog",
     "clear_msaccess_cache",
     "convert_d_to_mzml",
     "convert_to_mzml",
     "count_spectra",
+    "curve",
     "default_output_dir",
     "derived_dir",
     "detect_source_format",
     "ensure_mzml",
     "expected_spectra",
+    "find",
     "find_msaccess",
     "find_msconvert",
+    "inline_entries",
     "is_mzml_input",
     "looks_like_thermo_raw",
     "merge_spectra",
@@ -90,6 +110,7 @@ __all__ = [
     "summarize_mzml",
     "tic_curve",
     "top_peaks",
+    "write_chromatogram_catalog_csv",
     "write_rows_csv",
     "write_scans_csv",
     "write_spectrum_csv",

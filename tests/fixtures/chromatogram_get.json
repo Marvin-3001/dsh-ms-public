@@ -1,0 +1,45 @@
+{
+  "mode": "get",
+  "mzmlPath": "C:\\work\\out\\run1_mrm.mzML",
+  "index": 1,
+  "id": "SRM SIC 87,46",
+  "type": "SRM",
+  "typeAccession": "MS:1001473",
+  "q1": 87.0,
+  "q3": 46.0,
+  "collisionEnergy": 15.0,
+  "polarity": "positive",
+  "intensityUnit": "number of detector counts",
+  "points": 248,
+  "rtStartMin": 6.646113333333333,
+  "rtEndMin": 7.882485,
+  "apexRetentionTimeMin": 6.92112,
+  "apexIntensity": 2271934.5,
+  "topPoints": [
+    [
+      6.91612,
+      1557443.875
+    ],
+    [
+      6.92112,
+      2271934.5
+    ],
+    [
+      6.92612,
+      2262210.5
+    ],
+    [
+      6.93112,
+      1573543.25
+    ],
+    [
+      6.93612,
+      783733.875
+    ]
+  ],
+  "csvPath": "C:\\work\\out\\run1_mrm\\run1_mrm_a1b2c3d4\\chromatogram_SRM SIC 87,46_0d55e206.csv",
+  "csvQueryPath": "C:\\work\\out\\run1_mrm\\run1_mrm_a1b2c3d4\\chromatogram_SRM SIC 87,46_0d55e206.query.json",
+  "warnings": [
+    "这是一份纯色谱图 mzML：0 张谱、47 条色谱图。ms_scans / ms_spectrum / ms_eic 在这里没有可读的内容；用 ms_chromatogram 列出或取曲线，用 ms_tic 取 TIC。"
+  ]
+}

@@ -5,6 +5,8 @@
     python -m ms_reader probe "E:/data/sample.d"
     python -m ms_reader convert "E:/data/sample.d"
     python -m ms_reader tic "E:/data/sample.d" --source-kind spectra
+    python -m ms_reader chromatogram "E:/data/srm.mzML" --mode list
+    python -m ms_reader chromatogram "E:/data/srm.mzML" --mode get --id "SRM SIC 87,46"
     python -m ms_reader spectrum "E:/data/sample.d" --rt 12.34 --mode apex
     python -m ms_reader scans "E:/data/sample.d" --stride 10
     python -m ms_reader eic "E:/data/sample.d" --mz 100.05 --ppm 10 --scan-ms-level 1
@@ -149,6 +151,24 @@ def build_parser() -> argparse.ArgumentParser:
     tic.add_argument("--no-compare", action="store_true")
     tic.add_argument("--top-n", type=int, default=10, help="内联回传的强度最高点数")
 
+    chromatogram = subparsers.add_parser(
+        "chromatogram", help="列出 mzML 的色谱图，或取其中一条的曲线"
+    )
+    _add_common(chromatogram)
+    _add_convert_options(chromatogram)
+    chromatogram.add_argument(
+        "--mode", choices=("list", "get"), default="list", help="list（默认）或 get"
+    )
+    chromatogram.add_argument(
+        "--id", default=None, help="get 用：色谱 id，如 'SRM SIC 87,46'"
+    )
+    chromatogram.add_argument("--index", type=int, default=None, help="get 用：0 基下标")
+    chromatogram.add_argument(
+        "--limit", type=int, default=20, help="list 内联的条数上限（完整表落 CSV）"
+    )
+    chromatogram.add_argument("--top-n", type=int, default=5, help="get 内联的最强点数")
+    chromatogram.add_argument("--no-csv", action="store_true")
+
     spectrum = subparsers.add_parser("spectrum", help="读取指定保留时间的质谱")
     _add_common(spectrum)
     _add_convert_options(spectrum)
@@ -246,6 +266,19 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 compare=not args.no_compare,
                 write_csv=not args.no_csv,
                 top_n=args.top_n,
+                **_convert_kwargs(args),
+            )
+
+        if args.command == "chromatogram":
+            return service.chromatograms(
+                args.source,
+                output_dir=args.output_dir,
+                mode=args.mode,
+                chromatogram_id=args.id,
+                chromatogram_index=args.index,
+                limit=args.limit,
+                top_n=args.top_n,
+                write_csv=not args.no_csv,
                 **_convert_kwargs(args),
             )
 

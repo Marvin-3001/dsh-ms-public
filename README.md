@@ -1,7 +1,8 @@
 # dsh-ms
 
-厂商质谱原始数据到 mzML 的转换、TIC 提取、按保留时间读取质谱，以及按离子提取色谱（EIC），
-作为六个工具提供给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。
+厂商质谱原始数据到 mzML 的转换、TIC 提取、按保留时间读取质谱、按离子提取色谱（EIC），
+以及读取 mzML 的 `chromatogramList`（MRM/SRM 与 SIM 的 transition 就在那里），
+作为七个工具提供给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。
 
 当前支持 **安捷伦 MassHunter `.d`** 与 **Thermo `.raw`**；输入格式按**内容**识别，
 不靠扩展名（Thermo 与 Waters 都用 `.raw`，而 Agilent 与 Bruker 都用 `.d`）。
@@ -16,9 +17,10 @@
 
 | 工具 | 作用 |
 |---|---|
-| `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、峰数统计与 apex。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
+| `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
 | `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
+| `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC 与**逐谱母离子信息**，完整表格落盘 CSV |
 | `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`scanMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
@@ -37,6 +39,34 @@
 - `scans_*.csv` **恒定 10 列**，不会因为某份数据全是 MS1 就退回 5 列。
 - `window` 模式把多张谱合并成一张时，只有各谱的母离子信息**完全一致**才给出；不一致就不给、
   并在 `warnings` 里说明。挑一个来代表合并谱，会让人以为那是测出来的那一个。
+
+## MRM/SRM 与"0 张谱"的文件
+
+MRM/SRM（以及只写成色谱的 SIM）数据里，**每条 transition 就是一条色谱**，谱图里只剩一个点。
+所以那份 mzML 的 `spectrumList` 是空的，`chromatogramList` 才是全部内容——这是**完整**的产物，
+不是坏文件。
+
+| 你想做的 | 用哪个 |
+|---|---|
+| 看有哪些 transition（Q1 / Q3 / 碰撞能量） | `ms_chromatogram` 的 `mode="list"`（完整目录落 `chromatograms_catalog.csv`） |
+| 取某条 transition 的曲线 | `ms_chromatogram` 的 `mode="get"`（`chromatogramId` 精确匹配，或 `chromatogramIndex`） |
+| 取 TIC | `ms_tic`（`sourceKind="chromatogram"`） |
+| 逐张谱、EIC | 这两个在这类文件上会**明确拒答**（`NO_SPECTRA`），消息里指向 `ms_chromatogram` |
+
+三条口径：
+
+- **0 张谱只对"谱类读取"是拒答理由。** `ms_probe` / `ms_tic` / `ms_chromatogram` 照常工作；
+  `ms_probe` 会给出 `spectrumCount=0`、`chromatogramCount=N` 与 `dataKind="chromatogram-only"`。
+- **`chromatogramCount` 是数出来的，不是猜的。** `ms_probe` 与 `ms_chromatogram` 都会数（前者数一次
+  文件字节：耗时随文件大小增长）；只有 CLI 的 `--shallow` 不数，此时它是
+  `null`（= 没数），**不是 0**。判据以文件里 `chromatogramList` 的 `count` 属性为准，没有该属性
+  才退回数开标签。
+- **不同色谱的强度不是一个量。** 每条色谱的强度数组自带单位：MS 数据是
+  `number of detector counts`，泵压是 `pascal`，流速是 `microliters per minute`。结果里的
+  `intensityUnit` 就是它，**不要跨色谱相加或比较强度**。
+
+`list` 默认只内联 20 条（工具的渲染有约 7000 字符上限），完整表总在 CSV 里；
+`entriesOmitted` 说明有多少条只出现在 CSV 中。
 
 ## 准备清单
 
@@ -58,7 +88,7 @@ msconvert 是**唯一**的转换路径：本插件不做离线解码，也不自
 
 | 输入 | 还能做什么 | 做不了什么 |
 |---|---|---|
-| 安捷伦 `.d` | `ms_probe` 读元数据（扫描数、RT 范围、采集状态、机型、样品名） | 任何"峰"：`ms_convert`、`ms_spectrum`、`ms_tic`、`ms_eic`、`ms_scans` |
+| 安捷伦 `.d` | `ms_probe` 读元数据（扫描数、RT 范围、采集状态、机型、样品名） | 任何"峰"：`ms_convert`、`ms_spectrum`、`ms_tic`、`ms_eic`、`ms_scans`、`ms_chromatogram` |
 | Thermo `.raw` | 无——它的元数据来自 `msaccess`，与 msconvert 同一个安装包 | 同上 |
 | 已有 `.mzML` | 全部读取类工具 | 不需要转换，因此也不需要 msconvert |
 
@@ -213,6 +243,10 @@ ms_eic       source=D:\thermo\sample.raw   mz=144.9825   tolDa=0.01   scanMsLeve
 # 比较多个离子：每个离子调用一次，过滤参数保持一致，rtAxisDigest 相同即可逐点比较
 ms_eic       source=C:\data\sample.d   mz=100.05   ppm=10   scanMsLevel=1   label=ion_a
 ms_eic       source=C:\data\sample.d   mz=101.07   ppm=10   scanMsLevel=1   label=ion_b
+
+# MRM/SRM：transition 在 chromatogramList 里，不在谱图里
+ms_chromatogram   source=C:\data\mrm.mzML   mode=list
+ms_chromatogram   source=C:\data\mrm.mzML   mode=get   chromatogramId=SRM SIC 87,46
 ```
 
 `mzMin`/`mzMax` 按你数据实际所在的区间给，插件对任何区间都没有预设。
@@ -245,6 +279,8 @@ $env:PYTHONPATH = "$PWD\python"
 & .\.venv\Scripts\python.exe -m ms_reader probe    C:\data\sample.d
 & .\.venv\Scripts\python.exe -m ms_reader convert  C:\data\sample.d
 & .\.venv\Scripts\python.exe -m ms_reader tic      C:\data\sample.d --source-kind spectra --top-n 5
+& .\.venv\Scripts\python.exe -m ms_reader chromatogram C:\data\mrm.mzML --mode list
+& .\.venv\Scripts\python.exe -m ms_reader chromatogram C:\data\mrm.mzML --mode get --id "SRM SIC 87,46"
 & .\.venv\Scripts\python.exe -m ms_reader spectrum C:\data\sample.d --rt 1.25 --mode apex --mz-min 100 --mz-max 1000
 & .\.venv\Scripts\python.exe -m ms_reader scans    C:\data\sample.d --stride 10
 & .\.venv\Scripts\python.exe -m ms_reader eic      C:\data\sample.d --mz 100.05 --ppm 10 --scan-ms-level 1 --label ion_a
@@ -265,6 +301,9 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
    ├─ <同名>.mzML.source.json                    # 来源指纹：路径、mtime、体积、格式、过滤器、校验结论
    └─ <mzML 文件名不含扩展名>_<路径摘要>/          # 该 mzML 的派生 CSV
       ├─ tic_<来源>_<查询签名>.csv
+      ├─ chromatograms_catalog.csv                     # 色谱目录（一条色谱一行，列序固定）
+      ├─ chromatogram_<id>_<查询签名>.csv               # 一条色谱的曲线（时间×强度两列）
+      ├─ chromatogram_<id>_<查询签名>.query.json        # 它的查询快照
       ├─ spectrum_rt<保留时间>min_<mode>_<查询签名>.csv
       ├─ scans_<查询签名>.csv
       ├─ eic_<曲线名>_<查询签名>.csv                  # EIC 曲线（9 列，前 5 列是常量）
@@ -301,7 +340,14 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
 - **插件通过自身子进程写文件，不经过 `dsh` 的文件沙箱**。worker 是普通子进程，写哪里由 Python
   决定，所以 `outputDir` 的语义（而不是沙箱策略）才是控制点。
 - **不做同位素识别，也不做任何绘图**。需要这两件事时应新增工具并复用 `python/ms_reader/`
-  的读取层，而不是塞进现有六个工具。
+  的读取层，而不是塞进现有七个工具。
+- **`ms_chromatogram` 只报文件里有的东西，不替它补**：`chromatogramList` 里没有 `id="TIC"`
+  的色谱时不会拿各条 SIC 求和冒充 TIC；某条色谱缺 Q1/Q3 就留空，不做推断。曲线的缓存上限是
+  5,000,000 点，超过之后不再缓存、`get` 会为该条再读一遍文件（结果不变，只是慢），这条会写进
+  `warnings`。
+- **`ms_chromatogram` 的一次调用要遍历整个文件一次。** 耗时随文件大小增长。
+  它会把谱也解析一遍再丢掉（pymzML 的迭代把两类对象混在
+  一起）。所以它只在被调用时才做，probe 不会替它付这份代价。
 - **`ms_eic` 不给峰面积、不做基线、不平滑、不绘图**，也**不按碰撞能量过滤**：一份 CE 梯度的
   数据里，同一级数的多张谱仍混在一条曲线上（要按 CE 分开，用 `ms_scans` 的 `collisionEnergy`
   列事后过滤）。
@@ -340,8 +386,8 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
 - **`keepMsLevels` 请求了厂商基准里没有的级数时**（例如一份全 MS1 的数据传 `keepMsLevels=2`），
   产物是**没有任何谱的空 mzML**，这种情况会单独报出来，而不是当成校验通过。
 - **凡是会触发转换的工具，都把 msconvert 的警告带进 `warnings`**
-  （`ms_convert`、`ms_tic`、`ms_spectrum`、`ms_eic`、`ms_scans`）：同一个转换结果换个工具读，
-  看到的警告一致。
+  （`ms_convert`、`ms_tic`、`ms_chromatogram`、`ms_spectrum`、`ms_eic`、`ms_scans`）：
+  同一个转换结果换个工具读，看到的警告一致。
 
 ## 参与开发
 

@@ -83,6 +83,66 @@ class OpConvertTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "MISSING_ARGUMENT")
 
 
+class OpChromatogramTests(unittest.TestCase):
+    """``op_chromatogram`` 的键名映射与默认值。
+
+    这里同样是最容易静默失效的地方：``chromatogramId`` → ``chromatogram_id`` 拼错一个
+    字母不会报错，只会把选择条件丢掉，然后落到 ``BAD_CHROMATOGRAM_SELECTOR``——
+    错误码指向调用方，而真正错的是这一层。
+    """
+
+    def _capture(self, args: dict) -> dict:
+        captured: dict[str, object] = {}
+
+        class StubService:
+            def chromatograms(self, source, **kwargs):
+                captured["source"] = source
+                captured.update(kwargs)
+                return {"mode": "stub"}
+
+        with patch.object(ops, "_SERVICE", StubService()):
+            result = ops.op_chromatogram(args)
+        self.assertEqual(result["mode"], "stub")
+        return captured
+
+    def test_the_list_defaults_are_stable(self) -> None:
+        captured = self._capture({"source": "x.mzML"})
+
+        self.assertEqual(captured["source"], "x.mzML")
+        self.assertEqual(captured["mode"], "list")
+        self.assertEqual(captured["limit"], 20)
+        self.assertEqual(captured["top_n"], 5)
+        self.assertTrue(captured["write_csv"])
+        self.assertIsNone(captured["chromatogram_id"])
+        self.assertIsNone(captured["chromatogram_index"])
+
+    def test_the_get_selector_reaches_the_service(self) -> None:
+        captured = self._capture(
+            {
+                "source": "x.mzML",
+                "mode": "get",
+                "chromatogramId": "SRM SIC 87,46",
+                "chromatogramIndex": 3,
+                "topN": 9,
+                "writeCsv": False,
+            }
+        )
+
+        self.assertEqual(captured["mode"], "get")
+        self.assertEqual(captured["chromatogram_id"], "SRM SIC 87,46")
+        self.assertEqual(captured["chromatogram_index"], 3)
+        self.assertEqual(captured["top_n"], 9)
+        self.assertFalse(captured["write_csv"])
+
+    def test_a_wrong_index_type_is_rejected_rather_than_dropped(self) -> None:
+        from ms_reader.errors import MsError
+
+        with self.assertRaises(MsError) as caught:
+            self._capture({"source": "x.mzML", "chromatogramIndex": "3"})
+
+        self.assertEqual(caught.exception.code, "BAD_ARGUMENT_TYPE")
+
+
 class OpPingTests(unittest.TestCase):
     def test_ping_reports_msconvert_facts(self) -> None:
         # 握手时要能顺带说清"这台机器能不能转"：只报事实，不因为缺工具而失败。

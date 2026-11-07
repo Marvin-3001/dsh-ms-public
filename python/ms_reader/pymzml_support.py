@@ -71,13 +71,18 @@ def close_reader(reader: Any) -> None:
             pass
 
 
-def open_reader(mzml_path: str | Path) -> Any:
+def open_reader(
+    mzml_path: str | Path, *, skip_chromatogram: bool = True
+) -> Any:
     """打开一个 mzML 并返回 pymzML Reader。
 
     返回的对象支持上下文管理器（``with``）与 ``close()``；
     需要确定性释放句柄时请用 :func:`close_reader`。
 
     :param mzml_path: mzML 文件路径。
+    :param skip_chromatogram: 迭代时是否跳过 ``chromatogram`` 元素。默认 True——谱图索引
+        那条路必须跳过，否则色谱对象会混进谱图遍历（它们没有 ``scan_time_in_minutes``，
+        会被当成坏谱丢掉）。只有"专门读色谱"的调用才传 False，并且**不要**用它建谱图索引。
     :raises MsError: 文件不存在、不像 mzML，或缺 pymzML。
     """
 
@@ -96,7 +101,9 @@ def open_reader(mzml_path: str | Path) -> Any:
 
     pymzml = import_pymzml()
     try:
-        return pymzml.run.Reader(str(path))
+        return pymzml.run.Reader(
+            str(path), skip_chromatogram=bool(skip_chromatogram)
+        )
     except Exception as error:  # noqa: BLE001 - pymzML 的解析异常类型不稳定
         raise MsError(
             "MZML_UNREADABLE",

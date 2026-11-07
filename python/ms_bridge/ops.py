@@ -10,7 +10,13 @@ from typing import Any, Callable
 
 from ms_reader.errors import MsError
 from ms_reader.proteowizard import locate_msconvert
-from ms_reader.service import DEFAULT_EIC_TOP_N, MAX_INLINE_PEAKS, MsService
+from ms_reader.service import (
+    DEFAULT_CHROMATOGRAM_LIMIT,
+    DEFAULT_CHROMATOGRAM_TOP_N,
+    DEFAULT_EIC_TOP_N,
+    MAX_INLINE_PEAKS,
+    MsService,
+)
 
 # 常驻 worker 复用同一个服务实例，因而复用 mzML 句柄缓存。
 _SERVICE = MsService()
@@ -126,6 +132,26 @@ def op_tic(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def op_chromatogram(args: dict[str, Any]) -> dict[str, Any]:
+    """列出 mzML 的色谱图，或取其中一条的曲线。
+
+    MRM/SRM、SIM 的 transition 存在 ``chromatogramList`` 里，不在谱图里——所以这个
+    操作也能用在"0 张谱"的文件上（那份文件是**完整**的，只是没有谱）。
+    """
+
+    return _SERVICE.chromatograms(
+        _require(args, "source", str),
+        output_dir=_optional(args, "outputDir", str),
+        mode=_optional(args, "mode", str) or "list",
+        chromatogram_id=_optional(args, "chromatogramId", str),
+        chromatogram_index=_optional(args, "chromatogramIndex", int),
+        limit=int(_optional(args, "limit", int) or DEFAULT_CHROMATOGRAM_LIMIT),
+        top_n=int(_optional(args, "topN", int) or DEFAULT_CHROMATOGRAM_TOP_N),
+        write_csv=bool(args.get("writeCsv", True)),
+        **_convert_options(args),
+    )
+
+
 def op_spectrum(args: dict[str, Any]) -> dict[str, Any]:
     """读取指定保留时间的质谱。"""
 
@@ -196,6 +222,7 @@ OPERATIONS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "probe": op_probe,
     "convert": op_convert,
     "tic": op_tic,
+    "chromatogram": op_chromatogram,
     "spectrum": op_spectrum,
     "scans": op_scans,
     "eic": op_eic,

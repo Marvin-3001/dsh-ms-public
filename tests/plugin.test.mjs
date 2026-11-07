@@ -21,8 +21,16 @@ import { buildTools } from '../lib/tools.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-/** The six tools this plugin must contribute, in registration order. */
-const EXPECTED_TOOLS = ['ms_probe', 'ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_eic']
+/** The seven tools this plugin must contribute, in registration order. */
+const EXPECTED_TOOLS = [
+  'ms_probe',
+  'ms_convert',
+  'ms_tic',
+  'ms_chromatogram',
+  'ms_spectrum',
+  'ms_scans',
+  'ms_eic',
+]
 
 /**
  * Load one captured Python payload.
@@ -56,10 +64,10 @@ test('plugin identity and injected services', () => {
   assert.deepEqual(inject, ['tools', 'subprocess'])
 })
 
-test('apply registers exactly the six spectrum tools', () => {
+test('apply registers exactly the seven spectrum tools', () => {
   const { tools, diagnostics } = registerPlugin()
   assert.deepEqual(tools.map((tool) => tool.name), EXPECTED_TOOLS)
-  assert.match(diagnostics.join('\n'), /registered 6 tools/)
+  assert.match(diagnostics.join('\n'), /registered 7 tools/)
 })
 
 test('every definition is complete and declares a JSON output schema', () => {
@@ -180,6 +188,48 @@ test('render says an all-zero curve has no apex instead of printing one', () => 
   assert.doesNotMatch(headline, /apex/)
 })
 
+test('probe headline reports a chromatogram-only mzML as such', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const value = {
+    kind: 'mzml',
+    spectrumCount: 0,
+    chromatogramCount: 47,
+    dataKind: 'chromatogram-only',
+    rtStartMin: null,
+    rtEndMin: null,
+    sizeMb: 0.29,
+    warnings: [],
+  }
+  const headline = tool.output.render({ source: 'x.mzML' }, value)[0].text.split('\n')[0]
+
+  // 两个计数都要出现：只写 "0 spectra" 会被读成坏文件。
+  assert.match(headline, /0 spectra/)
+  assert.match(headline, /47 chromatograms/)
+  assert.match(headline, /chromatogram-only/)
+  assert.doesNotMatch(headline, /null/)
+})
+
+test('probe headline says a chromatogram count it did not take is unknown', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const value = {
+    kind: 'mzml',
+    spectrumCount: 3,
+    chromatogramCount: null,
+    dataKind: 'spectra',
+    rtStartMin: 1.0,
+    rtEndMin: 2.0,
+    sizeMb: 1.0,
+    warnings: [],
+  }
+  const headline = tool.output.render({ source: 'x.mzML' }, value)[0].text.split('\n')[0]
+
+  assert.match(headline, /3 spectra/)
+  assert.match(headline, /not counted/)
+  assert.doesNotMatch(headline, /null/)
+})
+
 test('render turns the real probe payload into readable text', () => {
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_probe')
@@ -249,6 +299,46 @@ test('render summarizes TIC without dumping the curve', () => {
   assert.equal(value.pointCount, 87)
 })
 
+test('render summarizes a chromatogram catalogue without dumping every entry', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_chromatogram')
+  const value = fixture('chromatogram_list')
+  const blocks = tool.output.render({ source: 'x.mzML' }, value)
+  // 0 张谱 + 47 条色谱图：标题必须把这两个数都说出来，否则读者会以为文件是空的。
+  assert.match(blocks[0].text, /Chromatograms: 47 total in a file with 0 spectra/)
+  assert.match(blocks[0].text, /entriesOmitted/)
+  assert.ok(blocks[0].text.length < 7000, 'rendered catalogue text must stay bounded')
+  assert.equal(value.entries.length, 6)
+})
+
+test('render summarizes one chromatogram and keeps its transition identity', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_chromatogram')
+  const value = fixture('chromatogram_get')
+  const blocks = tool.output.render({ source: 'x.mzML' }, value)
+  assert.match(blocks[0].text, /Chromatogram 'SRM SIC 87,46' \(SRM\): 248 points/)
+  assert.match(blocks[0].text, /"q1": 87/)
+  assert.match(blocks[0].text, /"q3": 46/)
+  assert.match(blocks[0].text, /csvQueryPath/)
+})
+
+test('a full catalogue payload is truncated by the renderer, not passed through', () => {
+  // 一条目录项约 250 字符；40 条就会顶到 7000 字符的渲染上限。这里钉住的是
+  // "顶到了会截断"，而不是"默认值刚好不截断"——默认 limit=20 的理由就在这条上。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_chromatogram')
+  const base = fixture('chromatogram_list')
+  const entries = Array.from({ length: 40 }, (_, index) => ({
+    ...base.entries[1],
+    index,
+    id: `SRM SIC 100,${index}`,
+  }))
+  const blocks = tool.output.render({ source: 'x.mzML' }, { ...base, entries, entriesOmitted: 7 })
+  // renderValue 把正文截到 7000 字符再加一行说明，所以上界是"7000 + 标题 + 说明"。
+  assert.ok(blocks[0].text.length < 7400, `the renderer must bound a 40-entry payload, got ${blocks[0].text.length}`)
+  assert.match(blocks[0].text, /truncated/)
+})
+
 test('render summarizes a spectrum and points at the CSV', () => {
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_spectrum')
@@ -287,6 +377,7 @@ test('every renderer stays within the context budget on real payloads', () => {
     ms_probe: 'probe',
     ms_convert: 'convert',
     ms_tic: 'tic',
+    ms_chromatogram: 'chromatogram_list',
     ms_spectrum: 'spectrum',
     ms_scans: 'scans',
     ms_eic: 'eic',
@@ -314,8 +405,9 @@ test('a nonexistent configured interpreter fails at composition, not at first ca
 
 /**
  * A bridge stub that records the arguments of every worker call.
- * @returns {{calls: object[], probe: Function, convert: Function, tic: Function, spectrum: Function,
- *   scans: Function, eic: Function}} the recorded calls and the six worker entry points.
+ * @returns {{calls: object[], probe: Function, convert: Function, tic: Function,
+ *   chromatogram: Function, spectrum: Function, scans: Function, eic: Function}}
+ *   the recorded calls and the seven worker entry points.
  */
 function recordingBridge() {
   const calls = []
@@ -328,6 +420,7 @@ function recordingBridge() {
     probe: record('probe'),
     convert: record('convert'),
     tic: record('tic'),
+    chromatogram: record('chromatogram'),
     spectrum: record('spectrum'),
     scans: record('scans'),
     eic: record('eic'),
@@ -354,10 +447,12 @@ test('converted output defaults to the calling session workspace, not the plugin
       ? { source: 'C:/data/sample.d', retentionTimeMin: 0.1 }
       : tool.name === 'ms_eic'
         ? { source: 'C:/data/sample.d', mz: 100.05 }
-        : { source: 'C:/data/sample.d' }
+        : tool.name === 'ms_chromatogram'
+          ? { source: 'C:/data/sample.d', chromatogramId: 'TIC' }
+          : { source: 'C:/data/sample.d' }
     await tool.execute(args, inSession(WORKSPACE))
   }
-  assert.equal(bridge.calls.length, 6)
+  assert.equal(bridge.calls.length, EXPECTED_TOOLS.length)
   for (const call of bridge.calls) {
     assert.equal(
       call.args.outputDir,
