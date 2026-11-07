@@ -262,13 +262,22 @@ def write_spectrum_csv(
 def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> str:
     """写出逐扫描点概览。
 
-    列**恒定为这 10 列**（不做"纯 MS1 数据就用 5 列"的自适应——一个工具两种表头会让
+    列**恒定为这 12 列**（不做"纯 MS1 数据就用 5 列"的自适应——一个工具两种表头会让
     消费者无法只写一个解析器）。母离子那 5 列来自 ``record["precursor"]``：
 
     * 该键不存在（MS1 / EI 没有母离子，或文件没记录）→ 写**空单元格**。
       空表示"没有这项信息"，**不是 0**。
     * ``collisionEnergy`` 用有效数字格式：它没有固定小数位约定（0 / 2 / 27.5 / 35 都有），
       而 m/z 的定点格式是为"绝对精度"设计的，套在能量上只会多出无意义的尾零。
+
+    最后两列是单点 MS2 的 transition 身份：
+
+    * ``basePeakMz``——该记录**所选峰集**里最强峰的 m/z（与同行的 peakCount / tic 同一视图）；
+      空谱留空，**不是 0**。
+    * ``transitionId``——``136>94@12`` 形式的**标签**，只在"未过滤峰数 = 1、该峰通过过滤、
+      MS2、且 Q1 与碰撞能量都记录在文件里"时才有；其余留空。它是从峰表推出的**形状**，
+      不是方法表里的 transition，且只有 6 位有效数字——去重/连接请用
+      ``(precursorMz, basePeakMz, collisionEnergy)`` 三列数值。
     """
 
     header = (
@@ -282,6 +291,8 @@ def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> s
         "precursorIntensity",
         "collisionEnergy",
         "polarity",
+        "basePeakMz",
+        "transitionId",
     )
     rows = []
     for record in records:
@@ -300,13 +311,16 @@ def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> s
                 precursor.get("intensity"),
                 precursor.get("collisionEnergy"),
                 precursor.get("polarity"),
+                record.get("basePeakMz"),
+                record.get("transitionId"),
             )
         )
     return write_rows_csv(
         path,
         header,
         rows,
-        # 逐列对齐表头：scanIndex / msLevel / peakCount / charge / polarity 不是浮点列。
+        # 逐列对齐表头：scanIndex / msLevel / peakCount / charge / polarity / transitionId
+        # 不是浮点列。
         float_formats=(
             None,
             RETENTION_TIME_FORMAT,
@@ -317,6 +331,8 @@ def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> s
             None,
             INTENSITY_FORMAT,
             INTENSITY_FORMAT,
+            None,
+            MZ_FORMAT,
             None,
         ),
     )

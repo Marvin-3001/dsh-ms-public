@@ -368,7 +368,18 @@ test('render summarizes the scan table and stays bounded', () => {
   const blocks = tool.output.render({ source: 'x.d' }, value)
   assert.match(blocks[0].text, /apex .* min/)
   assert.match(blocks[0].text, /recordsOmitted/)
+  // 这份载荷没有 transitionCount（抽样或非 MRM）：标题里不该凭空出现 transitions。
+  assert.doesNotMatch(blocks[0].text.split('\n')[0], /transitions/)
   assert.ok(blocks[0].text.length < 7000, 'rendered scans text must stay bounded')
+})
+
+test('render shows the transition count when the worker counted it', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_scans')
+  const value = { ...fixture('scans'), transitionCount: 46 }
+  const headline = tool.output.render({ source: 'x.mzML' }, value)[0].text.split('\n')[0]
+
+  assert.match(headline, /46 transitions/)
 })
 
 test('every renderer stays within the context budget on real payloads', () => {

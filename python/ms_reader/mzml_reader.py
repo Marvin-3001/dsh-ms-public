@@ -1110,6 +1110,37 @@ def spectrum_summary(result: dict[str, object], top_n: int = 20) -> dict[str, ob
     return summary
 
 
+def _transition_label(
+    precursor: dict[str, object],
+    selected_mz: np.ndarray,
+    peak_count: int,
+    raw_peak_count: int,
+    level: int,
+) -> str | None:
+    """一张谱如果是"单点 MS2"，给它一个 ``Q1>Q3@CE`` 的标签；否则 ``None``。
+
+    四个条件**同时**成立才给（每一条都有实测理由）：
+
+    * ``raw_peak_count == 1``——用**未过滤**的峰数。``peak_count`` 是 m/z 过滤之后的，
+      拿它判"单峰"会把一张多峰谱说成单点谱，合成出假的 transition（实测：
+      ``ms_scans(mzMin=90, mzMax=100)`` 就会这样）；
+    * ``peak_count == 1``——那个峰还得通过过滤，否则没有 Q3 可写；
+    * ``level >= 2``——产物离子谱定义上是 MS2；这一条挡掉单峰的 MS1 与 SIM（SIM 没有 Q3）；
+    * Q1 与 CE 都要有——缺 CE 时 ``136>94`` 会让两条不同能量的 transition 撞名。
+
+    返回值是**标签**，不是主键：``:g`` 只保留 6 位有效数字（高分辨数据的 144.982498 会写成
+    144.982）。要去重或连接，请用 ``(precursorMz, basePeakMz, collisionEnergy)`` 三列数值。
+    """
+
+    if level < 2 or peak_count != 1 or raw_peak_count != 1:
+        return None
+    q1 = precursor.get("mz")
+    energy = precursor.get("collisionEnergy")
+    if q1 is None or energy is None:
+        return None
+    return f"{float(q1):g}>{float(selected_mz[0]):g}@{float(energy):g}"
+
+
 def scan_overview(
     handle: MzmlHandle,
     *,
@@ -1132,27 +1163,39 @@ def scan_overview(
     records: list[dict[str, object]] = []
     empty_scans = 0
     for index in range(0, handle.scan_count, stride):
-        mz_values, intensity_values, _, precursor = read_spectrum_by_index(handle, index)
+        mz_values, intensity_values, level, precursor = read_spectrum_by_index(handle, index)
         mask = np.isfinite(mz_values) & np.isfinite(intensity_values)
         if mz_min is not None:
             mask &= mz_values >= mz_min
         if mz_max is not None:
             mask &= mz_values <= mz_max
         selected = intensity_values[mask]
+        selected_mz = mz_values[mask]
         peak_count = int(selected.size)
         if mz_values.size == 0:
             empty_scans += 1
+        # 基峰取**过滤后**的峰集：与同一行的 peakCount / tic 描述同一个视图，
+        # 否则会给出一颗"在你窗口外面"的基峰。
+        base_peak_mz = (
+            round(float(selected_mz[int(np.argmax(selected))]), 6) if peak_count else None
+        )
         record: dict[str, object] = {
             "scanIndex": index,
             "retentionTimeMin": round(float(handle.retention_times[index]), 6),
-            "msLevel": int(handle.ms_levels[index]),
+            "msLevel": int(level),
             "peakCount": peak_count,
             "tic": float(selected.sum()) if peak_count else 0.0,
+            "basePeakMz": base_peak_mz,
         }
         # 每张谱都只有一个母离子信息，不存在合并歧义。文件没记录就整键省略，
         # 落盘时对应单元格为空——空表示"没有这项信息"，不是 0。
         if precursor is not None:
             record["precursor"] = precursor
+            transition = _transition_label(
+                precursor, selected_mz, peak_count, int(mz_values.size), level
+            )
+            if transition is not None:
+                record["transitionId"] = transition
         records.append(record)
 
     warnings = list(handle.warnings)
@@ -1161,7 +1204,7 @@ def scan_overview(
 
     tic_values = np.asarray([record["tic"] for record in records], dtype=float)
     apex_position = int(np.argmax(tic_values)) if records else -1
-    return {
+    summary: dict[str, object] = {
         "records": records,
         "sampledScans": len(records),
         "stride": stride,
@@ -1178,6 +1221,21 @@ def scan_overview(
         "apexIntensity": float(tic_values.max()) if records else 0.0,
         "warnings": warnings,
     }
+    if stride == 1:
+        # stride=1 时这个计数是**完整**的。stride>1 时整键不出现：抽样去重会偏小，
+        # 而"偏小的计数"看起来完全正常——本仓库最忌讳的就是这种静默错误。
+        transitions = {
+            (
+                float(record["precursor"]["mz"]),  # type: ignore[index]
+                float(record["basePeakMz"]),  # type: ignore[arg-type]
+                float(record["precursor"]["collisionEnergy"]),  # type: ignore[index]
+            )
+            for record in records
+            if "transitionId" in record
+        }
+        if transitions:
+            summary["transitionCount"] = len(transitions)
+    return summary
 
 
 def summarize_mzml(handle: MzmlHandle, *, deep: bool = True) -> dict[str, object]:

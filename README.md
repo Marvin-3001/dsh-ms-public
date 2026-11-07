@@ -22,7 +22,7 @@
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
-| `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC 与**逐谱母离子信息**，完整表格落盘 CSV |
+| `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC、**逐谱母离子信息**与**单点 MS2 的 transition 身份**（`basePeakMz` / `transitionId`），完整表格落盘 CSV |
 | `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`scanMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
 
 转换完整性的判据一律来自厂商自己，而不是我们转出来的 mzML：安捷伦读 `AcqData/MSTS.xml` 的
@@ -32,13 +32,23 @@
 **逐谱元数据（母离子）。** 文件里记了母离子的谱（通常是 MS2），`ms_spectrum` 会多出一个
 `precursor` 对象，`ms_scans` 的每条记录与 `scans_*.csv` 也带上它：`mz`、`intensity`（母离子
 强度）、`charge`、`collisionEnergy`、`polarity`，另有 `isolationWindow`（`targetMz` 与上下偏移，
-文件没记就不出现）与 `selectedIonCount`（一个窗口选了多个离子时，例如 DIA）。三条口径：
+文件没记就不出现）与 `selectedIonCount`（一个窗口选了多个离子时，例如 DIA）。四条口径：
 
 - **缺的字段不出现，不是 0。** `scans_*.csv` 里对应的单元格为**空**——空表示"该谱没有这项信息"
   （MS1 / EI 本来就没有母离子），与"强度是 0"是两件事。
-- `scans_*.csv` **恒定 10 列**，不会因为某份数据全是 MS1 就退回 5 列。
+- `scans_*.csv` **恒定 12 列**，不会因为某份数据全是 MS1 就退回 5 列。
 - `window` 模式把多张谱合并成一张时，只有各谱的母离子信息**完全一致**才给出；不一致就不给、
   并在 `warnings` 里说明。挑一个来代表合并谱，会让人以为那是测出来的那一个。
+- **最后两列是单点 MS2 的 transition 身份**：`basePeakMz` 是该记录**所选峰集**里最强峰的 m/z
+  （与同行的 `peakCount`/`tic` 同一视图；空谱留空，不是 0）；`transitionId`（形如 `136>94@12`）
+  只在"未过滤峰数 = 1、该峰通过 m/z 过滤、MS2、且 Q1 与碰撞能量都记录在文件里"时才出现，其余留空。
+  它是从峰表推出的**形状**、不是方法表里的 transition；`:g` 只保留 6 位有效数字，
+  所以**去重与连接请用 `(precursorMz, basePeakMz, collisionEnergy)` 三列数值**，别用这个标签。
+  `ms_scans` 的摘要另给 `transitionCount`（去重后的条数），但它**只在 `stride=1` 时出现**：
+  按轮转调度的 transition 上，`stride=2` 不一定覆盖全部 transition，而
+  换别的 stride 也可能仍覆盖全部——成片漏掉与否取决于 stride 与轮转周期是否互质
+  （覆盖情况取决于 stride 与轮转周期的最大公约数）。所以"换个 stride 还是
+  同样的条数"不能当成"抽样无害"的证据。
 
 ## MRM/SRM 与"0 张谱"的文件
 
@@ -341,6 +351,10 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   决定，所以 `outputDir` 的语义（而不是沙箱策略）才是控制点。
 - **不做同位素识别，也不做任何绘图**。需要这两件事时应新增工具并复用 `python/ms_reader/`
   的读取层，而不是塞进现有七个工具。
+- **`ms_scans` 的 `stride` 在 MRM 数据上不是均匀降采样。** 方法是按 transition 轮转调度的，
+  `stride=2` 不一定覆盖全部 transition，换别的 stride 也可能仍覆盖全部——
+  成片漏掉的判据是 `gcd(stride, 周期长度)`，不是"抽得稀就一定差"。做 per-transition 定量时用
+  `stride=1`；要降采样请先按 `transitionId` 分组、再在每组内各自抽样。
 - **`ms_chromatogram` 只报文件里有的东西，不替它补**：`chromatogramList` 里没有 `id="TIC"`
   的色谱时不会拿各条 SIC 求和冒充 TIC；某条色谱缺 Q1/Q3 就留空，不做推断。曲线的缓存上限是
   5,000,000 点，超过之后不再缓存、`get` 会为该条再读一遍文件（结果不变，只是慢），这条会写进

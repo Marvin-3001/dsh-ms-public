@@ -145,19 +145,20 @@ class ExportTests(unittest.TestCase):
             path = write_scans_csv(Path(tmp) / "scans.csv", records)
             header, rows = read_csv(path)
 
-        # 列**恒定**为 10：不做"纯 MS1 数据就用 5 列"的自适应，否则消费者无法只写一个解析器。
+        # 列**恒定**为 12：不做"纯 MS1 数据就用 5 列"的自适应，否则消费者无法只写一个解析器。
         self.assertEqual(
             header,
             [
                 "scanIndex", "retentionTimeMin", "msLevel", "peakCount", "tic",
                 "precursorMz", "precursorCharge", "precursorIntensity",
-                "collisionEnergy", "polarity",
+                "collisionEnergy", "polarity", "basePeakMz", "transitionId",
             ],
         )
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1][3], "0")
-        # 没有母离子信息 → 5 个空单元格。空表示"没有这项信息"，不是 0。
-        self.assertEqual(rows[0][5:], ["", "", "", "", ""])
+        # 没有母离子信息、也没有过渡身份 → 7 个空单元格。
+        # 空表示"没有这项信息"，不是 0。
+        self.assertEqual(rows[0][5:], ["", "", "", "", "", "", ""])
 
     def test_scans_csv_writes_the_precursor_columns_when_present(self) -> None:
         records = [

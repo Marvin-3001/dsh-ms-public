@@ -173,15 +173,62 @@ def _binary_array(
     )
 
 
-def _spectrum_xml(index: int, retention_time: float, mz: float, intensity: float) -> str:
+def _normalise_spectrum(spec: object) -> dict[str, object]:
+    """把 ``(rt, mz, intensity)`` 三元组或字典统一成一种形状。
+
+    三元组是"单峰 MS1"的简写，既有测试都这么写；字典形式用来造 MS2（多峰 + 母离子），
+    R3 要验的 ``transitionId`` 正需要那种谱。
+    """
+
+    if isinstance(spec, dict):
+        return {
+            "rt": float(spec["rt"]),
+            "peaks": [(float(mz), float(i)) for mz, i in spec["peaks"]],
+            "ms_level": int(spec.get("ms_level", 1)),
+            "precursor": spec.get("precursor"),
+        }
+    retention_time, mz, intensity = spec  # type: ignore[misc]
+    return {
+        "rt": float(retention_time),
+        "peaks": [(float(mz), float(intensity))],
+        "ms_level": 1,
+        "precursor": None,
+    }
+
+
+def _spectrum_xml(index: int, spec: dict[str, object]) -> str:
+    peaks: list[tuple[float, float]] = spec["peaks"]  # type: ignore[assignment]
+    ms_level = int(spec["ms_level"])  # type: ignore[arg-type]
+    retention_time = float(spec["rt"])  # type: ignore[arg-type]
+
+    precursor_xml = ""
+    precursor = spec.get("precursor")
+    if isinstance(precursor, dict):
+        q1 = float(precursor["mz"])
+        energy = precursor.get("ce")
+        inner = (
+            '<isolationWindow><cvParam cvRef="MS" accession="MS:1000827" '
+            f'name="isolation window target m/z" value="{q1}"/></isolationWindow>'
+            '<selectedIonList count="1"><selectedIon>'
+            '<cvParam cvRef="MS" accession="MS:1000744" name="selected ion m/z" '
+            f'value="{q1}"/></selectedIon></selectedIonList>'
+        )
+        if energy is not None:
+            inner += (
+                '<activation><cvParam cvRef="MS" accession="MS:1000045" '
+                f'name="collision energy" value="{float(energy)}"/></activation>'
+            )
+        precursor_xml = f'<precursorList count="1"><precursor>{inner}</precursor></precursorList>'
+
     return (
-        f'<spectrum index="{index}" id="scan={index + 1}" defaultArrayLength="1">'
-        '<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="1"/>'
+        f'<spectrum index="{index}" id="scan={index + 1}" defaultArrayLength="{len(peaks)}">'
+        f'<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="{ms_level}"/>'
         f'<cvParam cvRef="MS" accession="MS:1000016" name="scan start time" '
         f'value="{retention_time}" unitCvRef="UO" unitAccession="UO:0000031" unitName="minute"/>'
+        f"{precursor_xml}"
         '<binaryDataArrayList count="2">'
-        f'{_binary_array("m/z array", "MS:1000514", [mz])}'
-        f'{_binary_array("intensity array", "MS:1000515", [intensity], DETECTOR_COUNTS)}'
+        f'{_binary_array("m/z array", "MS:1000514", [mz for mz, _ in peaks])}'
+        f'{_binary_array("intensity array", "MS:1000515", [i for _, i in peaks], DETECTOR_COUNTS)}'
         "</binaryDataArrayList>"
         "</spectrum>"
     )
@@ -236,7 +283,7 @@ def _chromatogram_xml(index: int, spec: dict[str, object]) -> str:
 def make_mzml(
     path: Path,
     *,
-    spectra: Sequence[tuple[float, float, float]] = (),
+    spectra: Sequence[tuple[float, float, float] | dict[str, object]] = (),
     chromatograms: Sequence[dict[str, object]] = (),
     with_empty_spectrum_list: bool = False,
     chromatogram_list_count: int | None = None,
@@ -244,7 +291,9 @@ def make_mzml(
     """写一份真实的小 mzML。
 
     :param path: 目标文件。
-    :param spectra: ``(retention_time, mz, intensity)``；每个各写一张单峰 MS1 谱。
+    :param spectra: 每项要么是 ``(retention_time, mz, intensity)`` 三元组（单峰 MS1 的简写），
+        要么是字典 ``{"rt", "peaks": [(mz, intensity), …], "ms_level"?, "precursor"?}``，
+        其中 ``precursor`` 是 ``{"mz", "ce"}``。字典形式用来造 MS2 与多峰谱。
     :param chromatograms: 每项是 ``{id, time, intensity, q1?, q3?, ce?, type_accession?,
         type_name?, unit?}``；``id=None`` 表示故意漏掉 id（测"坏条目"分支）。
     :param with_empty_spectrum_list: 写出 ``<spectrumList count="0"/>``。这一档与"根本没有
@@ -259,8 +308,8 @@ def make_mzml(
 
     if spectra or with_empty_spectrum_list:
         entries = "".join(
-            _spectrum_xml(index, retention_time, mz, intensity)
-            for index, (retention_time, mz, intensity) in enumerate(spectra)
+            _spectrum_xml(index, _normalise_spectrum(spec))
+            for index, spec in enumerate(spectra)
         )
         parts.append(f'<spectrumList count="{len(spectra)}">{entries}</spectrumList>\n')
 
