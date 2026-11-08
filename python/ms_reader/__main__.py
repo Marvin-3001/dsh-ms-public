@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from typing import Any
@@ -342,12 +343,19 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI 主函数。"""
+    """CLI 主函数。
+
+    ``stdout`` 只放最终那份 JSON：第三方库的 print 会把管道里的输出打坏（实测 pymzML
+    对没有 index 的 mzML 会连打两条 ``[Warning] Not index found …``），所以执行期间
+    一切 stdout 都改道 stderr，``_dump`` 才恢复原样。
+    """
 
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        _dump(run(args))
+        with contextlib.redirect_stdout(sys.stderr):
+            payload = run(args)
+        _dump(payload)
     except MsError as error:
         _dump({"ok": False, "error": error.to_dict()})
         return 2

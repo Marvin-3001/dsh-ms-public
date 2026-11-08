@@ -230,6 +230,61 @@ test('probe headline says a chromatogram count it did not take is unknown', () =
   assert.doesNotMatch(headline, /null/)
 })
 
+test('render reports a chromatogram-only conversion product instead of "0 scans"', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_convert')
+  const value = {
+    ...fixture('convert'),
+    verification: {
+      checked: false,
+      expectedScans: null,
+      actualScans: 0,
+      product: { spectra: 0, chromatograms: 47, spectraCounted: true, chromatogramsCounted: true },
+    },
+  }
+  const headline = tool.output.render({ source: 'x.d' }, value)[0].text.split('\n')[0]
+
+  // 两个数必须一起出现：只有 "0 spectra" 会被读成空文件。
+  assert.match(headline, /0 spectra, 47 chromatograms/)
+  assert.doesNotMatch(headline, /scans expected/)
+})
+
+test('render says the chromatogram count is unknown when it was not counted', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_convert')
+  const value = {
+    ...fixture('convert'),
+    verification: {
+      checked: false,
+      expectedScans: null,
+      actualScans: 0,
+      product: { spectra: 0, chromatograms: null, spectraCounted: true, chromatogramsCounted: false },
+    },
+  }
+  const headline = tool.output.render({ source: 'x.d' }, value)[0].text.split('\n')[0]
+
+  assert.match(headline, /0 spectra, chromatogram count unknown/)
+  assert.doesNotMatch(headline, /null/)
+})
+
+test('render leaves a normal conversion headline alone', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_convert')
+  const value = {
+    ...fixture('convert'),
+    verification: {
+      checked: false,
+      expectedScans: null,
+      actualScans: 3877,
+      product: { spectra: 3877, chromatograms: 1, spectraCounted: true, chromatogramsCounted: true },
+    },
+  }
+  const headline = tool.output.render({ source: 'x.d' }, value)[0].text.split('\n')[0]
+
+  assert.doesNotMatch(headline, /0 spectra/)
+  assert.doesNotMatch(headline, /chromatograms/)
+})
+
 test('render turns the real probe payload into readable text', () => {
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_probe')

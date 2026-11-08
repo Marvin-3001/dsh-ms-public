@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from typing import Any
@@ -93,7 +94,14 @@ def main() -> int:
                 }
             )
             continue
-        _emit(_dispatch(request))
+        # **stdout 是本协议的唯一通道**：第三方库的 print 会把帧打坏，而上游只能看到
+        # "worker 写了一行不是 JSON 的东西"——真实的告警内容反而丢了。
+        # 实测：pymzML 对没有 index 的 mzML 会 print("[Warning] Not index found …")，
+        # 一次打开能打两条（构造时一次、迭代结束重开时一次），足以让 worker 被判协议违约并重启。
+        # 所以把处理过程里的一切 stdout 都改道 stderr；只有 _emit 恢复原样。
+        with contextlib.redirect_stdout(sys.stderr):
+            response = _dispatch(request)
+        _emit(response)
     return 0
 
 

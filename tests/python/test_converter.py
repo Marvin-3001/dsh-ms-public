@@ -724,19 +724,19 @@ class KeepMsLevelsTests(unittest.TestCase):
 
         self.assertEqual(caught.exception.code, "INCOMPLETE_CONVERSION")
 
-    def test_a_level_the_source_lacks_is_reported_as_an_empty_product(self) -> None:
+    def test_a_level_the_source_lacks_is_rejected_as_an_empty_product(self) -> None:
         # 实测场景：本机一份 Thermo .raw 的逐级基准是 {'1': 42}（全是 MS1）。
-        # 传 keepMsLevels=2 会得到一个**没有任何谱**的 mzML——数字上 0 == 0 对得上，
-        # 所以必须单独报出来，不能让它静默通过。
-        result = self._convert(
-            actual_scans=0, expected=42, by_ms_level={"1": 42}, keep_ms_levels="2"
-        )
+        # 传 keepMsLevels=2 会得到一个**没有任何谱**的 mzML——数字上 0 == 0 对得上。
+        # R2 之前它是一条警告；之后是**错误**（0 谱 0 色谱图的产物没有任何用途），
+        # 但报的仍然是这条**精确**诊断，不会退化成通用文案。
+        with self.assertRaises(MsError) as caught:
+            self._convert(
+                actual_scans=0, expected=42, by_ms_level={"1": 42}, keep_ms_levels="2"
+            )
 
-        self.assertEqual(result["verification"]["expectedScans"], 0)
-        self.assertTrue(result["verification"]["matches"])  # 0 == 0，数字上没错
-        self.assertTrue(
-            any("没有任何谱" in item for item in result["warnings"]), result["warnings"]
-        )
+        self.assertEqual(caught.exception.code, "NO_DATA_PRODUCED")
+        self.assertIn("没有任何谱", caught.exception.message)
+        self.assertIn("msLevel=2", caught.exception.message)
 
     def test_a_bad_int_set_is_rejected_before_msconvert_runs(self) -> None:
         for bogus in ("ms2", "", "  ", "abc"):

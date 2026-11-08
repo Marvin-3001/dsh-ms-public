@@ -39,6 +39,7 @@ from .formats import (
     unsupported_message,
 )
 from .msaccess import read_spectrum_table
+from .mzml_reader import chromatogram_count_from_bytes
 from .paths import ensure_dir, path_digest, resolve_output_dir, safe_name
 from .proteowizard import DEFAULT_TIMEOUT_S, find_msconvert
 from .pymzml_support import close_reader, open_reader
@@ -501,6 +502,12 @@ def convert_to_mzml(
         conversion_flags.append("--srmAsSpectra")
 
     requested_options = _conversion_options(filter_args, conversion_flags)
+    # "本次请求要了谱吗"要在两个出口都用：新转换在完整性校验后判，复用命中时当场判。
+    requested_spectra, requested_by = _requested_spectra(
+        srm_as_spectra=srm_as_spectra,
+        sim_as_spectra=sim_as_spectra,
+        keep_ms_levels=keep_ms_levels,
+    )
 
     reuse_blocker: str | None = None
     if output_path.exists() and not overwrite:
@@ -525,6 +532,24 @@ def convert_to_mzml(
                         f"本次：{_describe_conversion(requested_options)}）"
                     )
                 else:
+                    # 复用**不重跑完整性校验**（厂商侧基准要数秒），但"这份产物到底有什么"
+                    # 必须当场判一次：否则改前留下的 0 谱 / 0 色谱图产物会被安静复用，
+                    # 而它正是 R2 要堵的那一类"成功地产出空文件"。
+                    product = _product_counts(output_path)
+                    product_warnings = _check_product(
+                        product,
+                        requested_spectra=requested_spectra,
+                        requested_by=requested_by,
+                    )
+                    verification = dict(
+                        recorded.get("verification")
+                        or {"checked": False, "reason": "sidecar 里没有校验结论。"}
+                    )
+                    # 老 sidecar 没有这个键：用现场数出来的补上，别把"没记"当成"没有"。
+                    verification.setdefault("product", product)
+                    # 现场数出来的谱数要覆盖 sidecar 里的旧值：否则同一个对象里会出现
+                    # `actualScans: 0` 与 `product.spectra: 2` 两个互相矛盾的计数。
+                    verification["actualScans"] = product["spectra"]
                     return {
                         "status": "reused",
                         "mzmlPath": str(output_path),
@@ -536,12 +561,11 @@ def convert_to_mzml(
                         "filters": cached_options["filters"],
                         "conversionFlags": cached_options["conversionFlags"],
                         "message": "已存在同名 mzML，且转换选项一致，直接复用；需要重转请传 overwrite=true。",
-                        "verification": recorded.get("verification")
-                        or {"checked": False, "reason": "sidecar 里没有校验结论。"},
+                        "verification": verification,
                         # msconvert 的警告随产物一起回放：同一次转换的产物，第二次
                         # 读它时不该"警告凭空消失"，否则「重跑是否同结论」不成立。
                         # 改前写下的 sidecar 没有这个键，按空表读。
-                        "warnings": _sidecar_warnings(recorded),
+                        "warnings": [*_sidecar_warnings(recorded), *product_warnings],
                     }
         else:
             # 走到这里说明目标路径上的 mzML **没有可用的来源 sidecar**（缺失、损坏，
@@ -648,6 +672,8 @@ def convert_to_mzml(
                 msconvert_path=msconvert_path,
                 timeout_s=timeout_s,
                 narrowed_levels=keep_ms_levels,
+                requested_spectra=requested_spectra,
+                requested_by=requested_by,
             )
         )
     except MsError:
@@ -751,6 +777,119 @@ def _msconvert_warnings(
     return found
 
 
+def _product_counts(mzml_path: Path) -> dict[str, object]:
+    """数出这份产物**到底有什么**：谱与色谱图各多少，以及"数没数出来"。
+
+    两个计数都要，因为"0 张谱"有两种截然不同的含义：这份数据本来就用色谱表示（MRM/SRM、
+    SIM 的合法产物），或者这次转换什么都没产出。只看谱数分不开它们。
+
+    ``None`` 表示**读不出来**，与 0 是两件事——判定时必须分开（见 :func:`_check_product`）。
+
+    代价：谱数走 mzML 索引（转换产物总带索引，O(1)）；色谱图数走一次字节扫
+    （实测 34 MB 约 0.03 s、100 MB 约 0.18 s，pymzML 在有谱时给不出这个数）。
+    """
+
+    spectra = count_spectra(mzml_path)
+    chromatograms = chromatogram_count_from_bytes(mzml_path)
+    return {
+        "spectra": spectra,
+        "chromatograms": chromatograms,
+        "spectraCounted": spectra is not None,
+        "chromatogramsCounted": chromatograms is not None,
+    }
+
+
+def _check_product(
+    product: dict[str, object],
+    *,
+    requested_spectra: bool = False,
+    requested_by: str | None = None,
+    empty_product: str | None = None,
+    strict: bool = True,
+) -> list[str]:
+    """按"产出了什么 + 本次要什么"判决，返回要追加的 warning（或抛错）。
+
+    判定表（``strict`` 时违反即抛 ``MsError``，否则只告警）：
+
+    ==========  ==============  ================  ==============================
+    谱数        色谱图数        本次请求要谱吗     结果
+    ==========  ==============  ================  ==============================
+    0           0               任意              ``NO_DATA_PRODUCED``
+    0           >0              是                ``SPECTRA_REQUESTED_BUT_NONE``
+    0           >0              否                成功，但把"0 谱 / N 色谱图"说出来
+    0           读不出来        是                ``SPECTRA_REQUESTED_BUT_NONE``
+    0           读不出来        否                成功 + 一条"判断不了"的 warning
+    >0 / 读不出  任意            任意              不判（交给完整性校验）
+    ==========  ==============  ================  ==============================
+
+    ``empty_product`` 是 ``keepMsLevels`` 那条更精确的诊断（它同时给出厂商基准与请求的
+    级数），命中 ``0/0`` 时优先用它，别让通用文案盖掉它。
+    """
+
+    spectra = product.get("spectra")
+    chromatograms = product.get("chromatograms")
+
+    if spectra != 0:
+        # 有谱、或者谱数读不出来：这一层不判，交给上面的完整性校验。
+        return []
+
+    if chromatograms == 0:
+        message = empty_product or (
+            "这次转换没有产出任何谱或色谱图：spectrumList 与 chromatogramList 都是空的。"
+            "请检查转换参数（例如 keepMsLevels 是否排除了全部级数），"
+            "或确认这份数据本身有没有采集到东西。"
+        )
+        if strict:
+            raise MsError("NO_DATA_PRODUCED", message)
+        return [message]
+
+    if requested_spectra:
+        detail = (
+            f"（产物里有 {chromatograms} 条色谱图，没有谱）"
+            if isinstance(chromatograms, int)
+            else "（色谱图数读不出来）"
+        )
+        message = (
+            f"本次请求要求把数据写成谱（{requested_by or '本次请求'}），但产物里 0 张谱{detail}。"
+            "请检查这个开关是否与这份数据的采集类型相符——"
+            "本来只有色谱的数据（MRM/SRM、SIM）不要开它。"
+        )
+        if strict:
+            raise MsError("SPECTRA_REQUESTED_BUT_NONE", message)
+        return [message]
+
+    if chromatograms is None:
+        return [
+            "这次转换没有产出任何谱；色谱图数也读不出来，无法进一步判断这份产物是不是空的。"
+        ]
+    return [
+        f"这次转换没有产出任何谱，但产出了 {chromatograms} 条色谱图："
+        "MRM/SRM 与 SIM 的每条 transition 存在 chromatogramList 里，不在谱图上——"
+        "用 ms_chromatogram 列出或取曲线，TIC 用 ms_tic。"
+    ]
+
+
+def _requested_spectra(
+    *,
+    srm_as_spectra: bool,
+    sim_as_spectra: bool,
+    keep_ms_levels: str | None,
+) -> tuple[bool, str | None]:
+    """本次请求是不是"明确要了谱"，以及是哪个参数要的。
+
+    ``keepMsLevels`` 也算：把级数过滤到一张不剩，多半是参数写错了。三个都开时按
+    srm > sim > keep 的顺序点名——只报第一个就够，避免一条消息里堆三个参数。
+    """
+
+    if srm_as_spectra:
+        return True, "srmAsSpectra"
+    if sim_as_spectra:
+        return True, "simAsSpectra"
+    if keep_ms_levels is not None:
+        return True, "keepMsLevels"
+    return False, None
+
+
 def _verify_against_source(
     source: Path,
     output_path: Path,
@@ -760,8 +899,10 @@ def _verify_against_source(
     msconvert_path: str | Path | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     narrowed_levels: str | None = None,
+    requested_spectra: bool = False,
+    requested_by: str | None = None,
 ) -> dict[str, object]:
-    """用厂商侧的谱图数核对转换结果。
+    """用厂商侧的谱图数核对转换结果，并判定"这份产物到底算不算产出"。
 
     :param source_format: 已识别的输入格式，决定去哪个厂商侧取基准。
     :param strict: True 时，谱图数**少于**厂商侧基准按「转换被截断」直接报错；
@@ -771,7 +912,12 @@ def _verify_against_source(
         它会让谱数**有意**变少，所以比对口径要跟着变：有逐级基准时按请求的
         级数比对；没有逐级基准时**降级为一条写明原因的警告**——既不误报成
         "转换被截断"，也不把"没核对"说成"通过"。
-    :returns: 含 ``verification`` 与 ``warnings`` 的字段。
+    :param requested_spectra: 本次请求是否**明确要了谱**（``srmAsSpectra`` /
+        ``simAsSpectra`` / ``keepMsLevels``）。0 张谱时它决定"合法空产"还是"请求落空"。
+    :param requested_by: 是哪个参数要的（用于点名）。
+    :returns: 含 ``verification``（内含 ``product``）与 ``warnings`` 的字段。
+    :raises MsError: ``INCOMPLETE_CONVERSION`` / ``NO_DATA_PRODUCED`` /
+        ``SPECTRA_REQUESTED_BUT_NONE``。
     """
 
     baseline = expected_spectra(
@@ -779,7 +925,10 @@ def _verify_against_source(
     )
     warnings = [str(item) for item in baseline.get("warnings") or []]
     expected_scans = baseline.get("expectedScans")
-    actual_scans = count_spectra(output_path)
+    # 一次数两类条目：过去只数谱，于是"0 张谱"这个**已知事实**只有在厂商侧给了基准时
+    # 才会被看到；MRM 下厂商侧给不出基准，它就被整条丢掉了（见 §R2）。
+    product = _product_counts(output_path)
+    actual_scans: int | None = product["spectra"]  # type: ignore[assignment]
 
     verification: dict[str, object] = {
         "checked": expected_scans is not None,
@@ -788,6 +937,8 @@ def _verify_against_source(
         "matches": None,
         "baselineSource": baseline.get("source"),
         "byMsLevel": baseline.get("byMsLevel"),
+        # "到底产出了什么"无条件记下来：不只在出错时可见。
+        "product": product,
     }
 
     empty_product: str | None = None
@@ -848,6 +999,18 @@ def _verify_against_source(
 
     if empty_product is not None:
         warnings.append(empty_product)
+
+    # 最后判"产出了什么"。它必须排在完整性校验之后：`empty_product` 那条诊断比通用文案
+    # 精确，`_check_product` 会把它的原文用于报错。
+    warnings.extend(
+        _check_product(
+            product,
+            requested_spectra=requested_spectra,
+            requested_by=requested_by,
+            empty_product=empty_product,
+            strict=strict,
+        )
+    )
 
     rt_start = baseline.get("rtStartMin")
     rt_end = baseline.get("rtEndMin")

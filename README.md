@@ -18,7 +18,7 @@
 | 工具 | 作用 |
 |---|---|
 | `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
-| `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
+| `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；同时数出产物里**谱与色谱图各多少**（`verification.product`）：0/0 报错，只有色谱图的产物按"0 谱 + N 色谱图"如实回报。已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
@@ -28,6 +28,20 @@
 转换完整性的判据一律来自厂商自己，而不是我们转出来的 mzML：安捷伦读 `AcqData/MSTS.xml` 的
 `NumOfScans`；其他厂商用 ProteoWizard 自带的 `msaccess -x spectrum_table` 逐谱清单。
 谱图数偏少会直接报错，不会静默通过。
+
+**"产物是空的"本身也是一个判定**，不是一种"没核对"的状态。转换完成后会同时数两类条目
+（谱与色谱图），写进 `verification.product`：
+
+| 谱数 | 色谱图数 | 结果 |
+|---|---|---|
+| 0 | 0 | **报错** `NO_DATA_PRODUCED`：这次转换没有产出任何谱或色谱图 |
+| 0 | >0 | **成功**——MRM/SRM 与 SIM 的产物本来就只有色谱图；标题写 `0 spectra, N chromatograms`，`warnings` 里指向 `ms_chromatogram` |
+| 0 | 读不出来 | 成功 + 一条"判断不了"的 warning：不拿未知当 0 |
+| >0 / 读不出来 | 任意 | 走上面的完整性校验（含"无法核对"那一支） |
+
+如果本次请求**明确要了谱**（`srmAsSpectra` / `simAsSpectra` / `keepMsLevels`）而产物里 0 张谱，
+报 `SPECTRA_REQUESTED_BUT_NONE` 并点名那个参数——本来只有色谱的数据不要开这些开关。
+**复用已有 mzML 时也要过这一关**：缓存里如果是 0 谱 0 色谱图，它不会被安静复用。
 
 **逐谱元数据（母离子）。** 文件里记了母离子的谱（通常是 MS2），`ms_spectrum` 会多出一个
 `precursor` 对象，`ms_scans` 的每条记录与 `scans_*.csv` 也带上它：`mz`、`intensity`（母离子
