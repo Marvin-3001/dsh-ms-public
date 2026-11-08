@@ -823,7 +823,9 @@ def _check_product(
     ==========  ==============  ================  ==============================
 
     ``empty_product`` 是 ``keepMsLevels`` 那条更精确的诊断（它同时给出厂商基准与请求的
-    级数），命中 ``0/0`` 时优先用它，别让通用文案盖掉它。
+    级数）。它在**两条**路径上都要优先：``0/0``（``NO_DATA_PRODUCED``）与"要了谱却 0 谱"
+    （``SPECTRA_REQUESTED_BUT_NONE``）——真实 Thermo 转换总会带一条 TIC 色谱图，所以后者
+    才是 ``keepMsLevels`` 在真数据上的常见落点。
     """
 
     spectra = product.get("spectra")
@@ -849,11 +851,23 @@ def _check_product(
             if isinstance(chromatograms, int)
             else "（色谱图数读不出来）"
         )
-        message = (
-            f"本次请求要求把数据写成谱（{requested_by or '本次请求'}），但产物里 0 张谱{detail}。"
-            "请检查这个开关是否与这份数据的采集类型相符——"
-            "本来只有色谱的数据（MRM/SRM、SIM）不要开它。"
-        )
+        # `empty_product` 是 keepMsLevels 那条**更精确**的诊断：它说的是"厂商侧的逐级基准里
+        # 根本没有你请求的级数"，比"这个开关可能与采集类型不符"这种泛泛的猜测有用得多。
+        # 实测（一份只有 MS1 的 Thermo raw，keepMsLevels=2）：产物是 0 谱 + 1 条 TIC 色谱图，
+        # 于是**不**进 0/0 那一支；改前精确文案算出来了却被下面的通用文案盖掉。
+        if empty_product is not None:
+            counted = (
+                f"{spectra} 谱 / {chromatograms} 色谱图"
+                if isinstance(chromatograms, int)
+                else f"{spectra} 谱 / 色谱图数读不出来"
+            )
+            message = f"{empty_product}（{requested_by or '本次请求'}：{counted}）"
+        else:
+            message = (
+                f"本次请求要求把数据写成谱（{requested_by or '本次请求'}），但产物里 0 张谱{detail}。"
+                "请检查这个开关是否与这份数据的采集类型相符——"
+                "本来只有色谱的数据（MRM/SRM、SIM）不要开它。"
+            )
         if strict:
             raise MsError("SPECTRA_REQUESTED_BUT_NONE", message)
         return [message]

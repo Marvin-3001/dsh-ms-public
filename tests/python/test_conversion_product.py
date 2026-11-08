@@ -222,6 +222,42 @@ class VerifyAgainstSourceTests(unittest.TestCase):
         self.assertIn("逐级基准", caught.exception.message)
         self.assertIn("keepMsLevels", caught.exception.message)
 
+    def test_keep_ms_levels_keeps_its_diagnosis_when_a_tic_survives(self) -> None:
+        # 真实 Thermo 转换总是带一条 TIC：keepMsLevels 把谱全过滤掉之后，产物是
+        # "0 谱 + 1 色谱图"，于是**不**进 0/0 那一支。改前这里返回通用文案
+        # （"开关是否与采集类型相符"），而精确诊断（点名厂商基准与请求的级数）
+        # 已经算出来了却被盖掉——实测就是这么丢的。
+        product = make_mzml(
+            self.root / "tic-only.mzML",
+            with_empty_spectrum_list=True,
+            chromatograms=_CHROMATOGRAMS[:1],
+        )
+        baseline = {
+            "expectedScans": 3877,
+            "source": "msaccess spectrum_table",
+            "byMsLevel": {"1": 3877},
+            "warnings": [],
+        }
+
+        with self.assertRaises(MsError) as caught:
+            self._verify(
+                product,
+                baseline,
+                narrowed_levels="2",
+                requested_spectra=True,
+                requested_by="keepMsLevels",
+            )
+
+        self.assertEqual(caught.exception.code, "SPECTRA_REQUESTED_BUT_NONE")
+        message = caught.exception.message
+        # 精确的那几句：厂商侧的逐级基准里没有 ms2。
+        self.assertIn("逐级基准", message)
+        self.assertIn("msLevel=2", message)
+        self.assertIn("3877", message)
+        # 同时仍说清"本次请求"与产物形状，不让读者以为这是采集类型问题。
+        self.assertIn("keepMsLevels", message)
+        self.assertIn("1 色谱图", message)
+
     def test_a_normal_product_keeps_the_unverified_verdict(self) -> None:
         product = make_mzml(self.root / "scan.mzML", spectra=[(1.0, 100.0, 10.0)])
 
