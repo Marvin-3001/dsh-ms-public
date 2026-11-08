@@ -309,6 +309,21 @@ test('render summarizes a Thermo raw probe without confusing the two kinds', () 
   assert.ok(blocks[0].text.length < 7000, 'rendered Thermo probe must stay bounded')
 })
 
+test('render reports an SRM/MRM Thermo probe as a mode, not as "? MS1 spectra"', () => {
+  // 没有 MS1、时间轴 0–0 时，`ms1Count ?? '?'` 会渲染成 "? MS1 spectra"，读起来像
+  // "没读到"——而真实情况是这份数据本来就没有 MS1，谱图里只剩单点。标题必须改报采集模式。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const blocks = tool.output.render({ source: 'sample.raw' }, fixture('probe_thermo_mrm'))
+
+  assert.match(blocks[0].text, /SRM\/MRM \(no MS1 recorded\)/)
+  assert.doesNotMatch(blocks[0].text, /\? MS1 spectra/)
+  assert.match(blocks[0].text, /Test Triple Quad/)
+  assert.match(blocks[0].text, /SN0000000/)
+  assert.doesNotMatch(blocks[0].text, /undefined/)
+  assert.ok(blocks[0].text.length < 7000, 'rendered Thermo probe must stay bounded')
+})
+
 test('render reports the conversion verification outcome', () => {
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_convert')

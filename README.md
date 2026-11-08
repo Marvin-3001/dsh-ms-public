@@ -17,7 +17,7 @@
 
 | 工具 | 作用 |
 |---|---|
-| `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数。mzML：谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
+| `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数；**没有 MS1 谱且时间轴为 0–0 时报 `acquisitionMode`（SRM/MRM，无 MS1 记录）并指向色谱图路线**。mzML：谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
 | `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；同时数出产物里**谱与色谱图各多少**（`verification.product`）：0/0 报错，只有色谱图的产物按"0 谱 + N 色谱图"如实回报。已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
@@ -91,6 +91,18 @@ MRM/SRM（以及只写成色谱的 SIM）数据里，**每条 transition 就是�
 
 `list` 默认只内联 20 条（工具的渲染有约 7000 字符上限），完整表总在 CSV 里；
 `entriesOmitted` 说明有多少条只出现在 CSV 中。
+
+**转换之前就该知道是这类数据。** Thermo `.raw` 上，`ms_probe` 在"厂商摘要里没有 MS1 谱
+（`ms1Count` 为 `null` 或 0）**且**保留时间范围是 0–0"时报
+`acquisitionMode="SRM/MRM (no MS1 recorded)"`，并在 `warnings` 里说明：优先走色谱图路线
+（`ms_chromatogram` 取曲线、`ms_tic` 取 TIC）；确实要谱图得显式传 `srmAsSpectra=true`，
+产物会大一个数量级以上。
+
+那是一条**推断**，不是厂商字段，所以措辞与取值都留了余地：`ms1Count=null` 也可能只是
+这一版 `msaccess` 没填这个字段（`null` 是"字段为空"，不是 0），文案里因此带一句"也可能只是
+这份数据没有记录 MS1"。反过来说，正常的全扫描不会被这条判据命中——
+这类全扫描数据仍然只报 MS1 数，不出现 `acquisitionMode`。
+**默认值不受影响**：`srmAsSpectra` 保持 `false`，默认转换仍是那份只有色谱图的产物。
 
 ## 准备清单
 

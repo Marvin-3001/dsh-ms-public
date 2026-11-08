@@ -63,6 +63,10 @@ DEFAULT_CHROMATOGRAM_LIMIT = 20
 #: `ms_chromatogram` 的 `get` 内联点数默认值。与工具 schema 里 `topN` 的默认值一致。
 DEFAULT_CHROMATOGRAM_TOP_N = 5
 
+#: 厂商摘要里"没有 MS1 谱、时间轴也是 0–0"时给出的采集模式标注。
+#: 措辞里带 ``(no MS1 recorded)``：这是一条**推断**，不是厂商字段，不能读成"这就是 MRM"。
+MRM_ACQUISITION_MODE = "SRM/MRM (no MS1 recorded)"
+
 
 def _canonical(value: object) -> object:
     """把查询参数规范成可稳定比较的形式。
@@ -122,6 +126,34 @@ def _is_mzml(path: Path) -> bool:
     """
 
     return is_mzml_input(path)
+
+
+def acquisition_mode(
+    *,
+    ms1_count: int | None,
+    rt_start_s: float | None,
+    rt_end_s: float | None,
+) -> str | None:
+    """从 Thermo 厂商摘要推断采集模式；三条事实不齐就不下判断。
+
+    判据要求**同时**成立：
+
+    * ``ms1_count`` 是 ``None`` 或 0——厂商摘要没有给出任何 MS1 谱；
+    * 保留时间范围的两端都是 0 或 ``None``——时间轴是空的。
+
+    单独看任何一条都会误判：``ms1_count=None`` 也可能只是这一版 ``msaccess`` 没填
+    这个字段（见 README 的"`null` 是字段为空，不是 0"），而 RT 0–0 对一份极短的
+    采集也可能成立。所以这里给的是**推断**，返回值里带 ``(no MS1 recorded)``。
+
+    真实的 MRM/SRM 采集在 ``spectrum_table`` 里没有可解析的数据行，``run_summary``
+    的 MS1 数与 RT 就长这个样子；反过来，正常的全扫描不会被这条判据命中。
+    """
+
+    if ms1_count not in (None, 0):
+        return None
+    if rt_start_s not in (None, 0) or rt_end_s not in (None, 0):
+        return None
+    return MRM_ACQUISITION_MODE
 
 
 class MsService:
@@ -264,7 +296,27 @@ class MsService:
         if summary.get("acquiredTime") is None:
             warnings.append("厂商摘要里没有采集时间。")
 
-        return {
+        # 一个 null 的 MS1 数加一个 0–0 的时间范围，在任何正常全扫描数据上都不会同时出现。
+        # 工具拿到了这两个事实就必须把它们翻译出来：否则用户看到机型与序列号，就已经放心了
+        # （实测踩点：MRM/SRM 的 .raw 上原样返回 null / 0..0，warnings=[]）。
+        mode = acquisition_mode(
+            ms1_count=summary.get("ms1Count"),
+            rt_start_s=summary.get("rtStartS"),
+            rt_end_s=summary.get("rtEndS"),
+        )
+        if mode is not None:
+            ms1 = summary.get("ms1Count")
+            # 0 与 null 分开写：前者是"有字段而且是 0"，后者是"字段为空"，两种含义不同。
+            stated = "为空（null）" if ms1 is None else "是 0"
+            warnings.append(
+                f"厂商摘要里的 MS1 数{stated}，保留时间范围是 0–0：这通常是 SRM/MRM（或 SIM）"
+                "采集——每条 transition 写在 chromatogramList 里，谱图只剩一个点。优先走色谱图"
+                "路线（ms_chromatogram 取曲线、ms_tic 取 TIC）；确实要谱图请显式传 "
+                "srmAsSpectra=true，那会把产物放大一个数量级以上。也可能只是这份数据没有记录 "
+                "MS1：如果它本该是全扫描，请核对采集方法。"
+            )
+
+        metadata: dict[str, object] = {
             "kind": "thermo-raw",
             "path": str(source_path.resolve()),
             "name": source_path.name,
@@ -283,6 +335,11 @@ class MsService:
             "sizeMb": round(stat.st_size / (1024 * 1024), 2),
             "warnings": warnings,
         }
+        # 缺的键不出现：推不出采集模式时**不写** `acquisitionMode: null`，
+        # 否则"没判断"会看起来像"判断过、结论是没有"。
+        if mode is not None:
+            metadata["acquisitionMode"] = mode
+        return metadata
 
     def convert(
         self,

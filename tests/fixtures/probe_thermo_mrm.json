@@ -1,0 +1,34 @@
+{
+  "kind": "thermo-raw",
+  "path": "C:\\data\\sample.raw",
+  "name": "sample.raw",
+  "vendor": "Thermo Fisher Scientific",
+  "model": "Test Triple Quad",
+  "serialNumber": "SN0000000",
+  "acquiredTime": "2000-01-01T00:00:00Z",
+  "ms1Count": null,
+  "ms1PointsMean": null,
+  "ms1PointsMax": null,
+  "rtStartS": 0,
+  "rtEndS": 0,
+  "rtStartMin": 0.0,
+  "rtEndMin": 0.0,
+  "acquisitionMode": "SRM/MRM (no MS1 recorded)",
+  "sizeMb": 1.16,
+  "warnings": [
+    "厂商摘要里的 MS1 数为空（null），保留时间范围是 0–0：这通常是 SRM/MRM（或 SIM）采集——每条 transition 写在 chromatogramList 里，谱图只剩一个点。优先走色谱图路线（ms_chromatogram 取曲线、ms_tic 取 TIC）；确实要谱图请显式传 srmAsSpectra=true，那会把产物放大一个数量级以上。也可能只是这份数据没有记录 MS1：如果它本该是全扫描，请核对采集方法。"
+  ],
+  "conversion": {
+    "available": true,
+    "status": "found_in_install_dir",
+    "source": "install-dir",
+    "onPath": false,
+    "detail": "msconvert 不在 PATH 上，用的是安装目录里的副本"
+  },
+  "cachedMzml": {
+    "path": "C:\\work\\out\\data_sample.mzML",
+    "exists": false,
+    "sizeMb": null
+  },
+  "outputDir": "C:\\work\\out"
+}
