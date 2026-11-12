@@ -422,6 +422,17 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   参数（"读不出"）；整个 `acquisition` 读不到时同样按这两类分开说。
 - **`acquisition` 的展开程度由 `metadataDepth` 决定**：`summary`（默认）只报设备数与样品字段数，
   要设备清单/全部样品字段请传 `full`；两者都有上限，被截断时给出 `*Omitted` 计数。
+- **方法参数在 `AcqData/<方法名>.m/` 里，不在 `AcqData/` 顶层**：读 `BinPump_1.xml`（流速、梯度、
+  停时、压力限）、`TCC_1.xml`（柱温）、`ALS_1.xml`（进样体积/模式、洗针、抽排速度）。
+  `method.status` 明说 `parsed` / `partial` / `missing` / `unsupported` / `unparsed`——
+  GC 的那套方法文件（`acqmeth.txt` 等）不是这一套，报 `unsupported`；`<Timetable />` 是空表时
+  给 `gradientStatus="absent"`，不写成"梯度为空"。
+- **`metadataDepth=summary` 只给 `method.summary`**（流速、梯度首末、柱温、进样体积、文件数），
+  完整梯度表与文件哈希要 `full`。
+- **方法文件的身份由插件自己算**：`method.provenance` 给每个文件的尺寸/修改时间/sha256——
+  它们不出现在 mzML 或 `msaccess` 的 `sourceFiles` 里，所以"方法就是这一份"只能由这里证明。
+- **`ConfigurationXml` 不会被整块回传**：那段转义配置里同时有序列号、固件与内网 IP，插件只按
+  白名单取压力单位与定量环/注射器体积，取完即丢。
 - **`fileContent.msLevelsDeclared` 是文件自报的级数，不是逐谱统计**：它来自厂商写的
   `MS1 spectrum` / `MSn spectrum`，其中 `MSn` 只表示"≥2 级"，所以记成 `2`；真实几级看转换后的
   `msLevels` / `ms_scans`。`.d` 的 `measurementType` 为 `unknown` 时，`measurementTypeCode`
@@ -438,8 +449,9 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   `spectrum_rt…csv` 会落在同一个路径上、后一次覆盖前一次——而两次的峰数可以差两个数量级。
   要同时留两份，就给第二次换一个 `outputDir`。
 - **完整峰表永远只落盘，不内联**。峰数不超过 `maxInlinePeaks`（默认 200）时才整表内联；
-  超过就只回 `topN` 个并给出 `omittedPeaks`。工具返回值有 7000 字符的渲染上限，
-  超出部分截断并指向 `csvPath`。
+  超过就只回 `topN` 个并给出 `omittedPeaks`。工具返回值有 7000 字符的渲染上限：
+  美化版放不下时会先改用**紧凑 JSON** 再比一次（缩进不该让一份放得下的载荷被截断），
+  紧凑版也超了才截断并指向 `csvPath`。
 - **落盘 CSV 的数值格式按列定**：`mz` 用定点小数（默认 5 位，绝对误差 ≤ 5e-6 Da），
   所以大质荷比不会再被有效数字截断；`intensity` 与 TIC 用**有效数字**，因为它们跨 6–7 个
   数量级，定点小数会把小的非零强度写成 0；`retentionTimeMin` 保留 6 位小数（约 60 µs）。

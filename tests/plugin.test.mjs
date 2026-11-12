@@ -477,6 +477,23 @@ test('a full catalogue payload is truncated by the renderer, not passed through'
   assert.match(blocks[0].text, /truncated/)
 })
 
+test('a payload that overflows only because of indentation is sent compact', () => {
+  // 美化版超 7000 而紧凑版放得下时，缩进不该让载荷被截断。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const rows = Array.from({ length: 200 }, (_, index) => ({ rt: index, level: 1 }))
+  const blocks = tool.output.render(
+    { source: 'x' },
+    { kind: 'mzml', name: 'x.mzML', rows },
+  )
+  const text = blocks[0].text
+
+  assert.doesNotMatch(text, /truncated/)
+  // 紧凑渲染的判据：数组里直接跟对象，没有换行缩进。
+  assert.match(text, /"rows":\[\{"rt":0,"level":1\}/)
+  assert.ok(text.length < 7000, `compact rendering must stay bounded, got ${text.length}`)
+})
+
 test('render summarizes a spectrum and points at the CSV', () => {
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_spectrum')

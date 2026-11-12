@@ -470,6 +470,30 @@ class ProbeTests(unittest.TestCase):
         )
         self.assertIn("Sample Name", full["sampleFields"])
 
+    def test_probe_summary_keeps_only_the_method_headlines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = self._devices(root)
+
+            summary = MsService().probe(d_dir, output_dir=root / "out")
+            full = MsService().probe(
+                d_dir, output_dir=root / "out", metadata_depth="full"
+            )
+
+        # summary：只有状态、目录、几项要点与文件数；整张梯度表与哈希不进摘要。
+        self.assertEqual(summary["method"]["status"], "parsed")
+        self.assertNotIn("lc", summary["method"])
+        self.assertNotIn("provenance", summary["method"])
+        self.assertEqual(summary["method"]["summary"]["flowMlPerMin"], 0.4)
+        self.assertEqual(summary["method"]["summary"]["leftTempC"], 30.0)
+        self.assertEqual(
+            summary["method"]["summary"]["gradientInitial"], {"A": 85.0, "B": 15.0}
+        )
+        self.assertEqual(summary["method"]["files"], 3)
+        # full：整块方法参数与每个方法文件的哈希都在。
+        self.assertEqual(full["method"]["lc"]["pump"]["flowMlPerMin"], 0.4)
+        self.assertIn("BinPump_1.xml", full["method"]["provenance"])
+
     def test_probe_levels_on_mzml_reports_per_level_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

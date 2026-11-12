@@ -138,10 +138,60 @@ def _msaccess_fragment(parsed: dict[str, object]) -> dict[str, object]:
     return fragment
 
 
+def _method_view(method: dict[str, object], depth: str) -> dict[str, object]:
+    """``summary`` 只留"能回答方法问题"的几项，``full`` 给完整方法块。
+
+    完整方法块里有整张梯度表（最多 100 条）与每个方法文件的哈希，放进默认摘要会把
+    `ms_probe` 的返回推到渲染上限；摘要因此只留：流速、梯度状态与首末、柱温、
+    进样体积，外加文件数与状态。
+    """
+
+    if depth == "full":
+        return method
+
+    def _dict(value: object) -> dict[str, object]:
+        return value if isinstance(value, dict) else {}
+
+    lc = _dict(method.get("lc"))
+    pump = _dict(lc.get("pump"))
+    column = _dict(lc.get("column"))
+    sampler = _dict(lc.get("autosampler"))
+    gradient = _dict(pump.get("gradient"))
+
+    summary: dict[str, object] = {}
+    for key in ("flowMlPerMin", "gradientStatus"):
+        if key in pump:
+            summary[key] = pump[key]
+    if gradient.get("initial"):
+        summary["gradientInitial"] = gradient["initial"]
+    timetable = gradient.get("timetable")
+    if isinstance(timetable, list) and timetable:
+        summary["gradientLast"] = timetable[-1]
+    for key in ("leftTempC", "rightTempC"):
+        if key in column:
+            summary[key] = column[key]
+    if "injectionVolumeUl" in sampler:
+        summary["injectionVolumeUl"] = sampler["injectionVolumeUl"]
+
+    view: dict[str, object] = {"status": method.get("status")}
+    if method.get("directory"):
+        view["directory"] = method["directory"]
+    if summary:
+        view["summary"] = summary
+    provenance = method.get("provenance")
+    if isinstance(provenance, dict) and provenance:
+        view["files"] = len(provenance)
+    return view
+
+
 def _finish_acquisition(
     result: dict[str, object], depth: str
 ) -> dict[str, object]:
     """按深度裁剪元数据，保证回传有界；被省略的条目要**报出数量**。"""
+
+    method = result.get("method")
+    if isinstance(method, dict) and method:
+        result["method"] = _method_view(method, depth)
 
     acquisition = result.get("acquisition")
     if not isinstance(acquisition, dict) or not acquisition:

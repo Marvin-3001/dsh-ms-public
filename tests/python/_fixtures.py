@@ -64,6 +64,72 @@ _SAMPLE_INFO = """<?xml version="1.0"?>
 """
 
 
+#: 方法目录里的三个模块文件。形状照真实 ``BinPump_1.xml`` / ``TCC_1.xml`` / ``ALS_1.xml``：
+#: 都带一段转义后的 ``ConfigurationXml``（真实文件里那里有序列号与内网 IP），用来钉住
+#: "只按白名单取值、不整块回传"这条边界。
+_METHOD_PUMP = """<?xml version="1.0" encoding="utf-8"?>
+<PumpMethod xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ModuleType="G7112B">
+  <ConfigurationXml>&lt;PumpConfig&gt;&lt;SerialNumber&gt;SN0000000&lt;/SerialNumber&gt;&lt;IPAddress&gt;10.0.0.1&lt;/IPAddress&gt;&lt;PressureUnit&gt;Unit_Bar&lt;/PressureUnit&gt;&lt;/PumpConfig&gt;</ConfigurationXml>
+  <Timetable>
+    <TimetableEntry xsi:type="ChangeSolventCompositionType">
+      <Time>1</Time><PercentA>85</PercentA><PercentB>15</PercentB><PercentC>0</PercentC><PercentD>0</PercentD>
+    </TimetableEntry>
+    <TimetableEntry xsi:type="ChangeSolventCompositionType">
+      <Time>9</Time><PercentA>10</PercentA><PercentB>90</PercentB><PercentC>0</PercentC><PercentD>0</PercentD>
+    </TimetableEntry>
+  </Timetable>
+  <StopTime><StopTimeMode>StopTime_Set</StopTimeMode><StopTimeValue>13</StopTimeValue></StopTime>
+  <PostTime><PostTimeMode>PostTime_Off</PostTimeMode></PostTime>
+  <Flow>0.4</Flow>
+  <SolventComposition>
+    <SolventElement>
+      <Channel>Channel_A</Channel>
+      <Channel1SolventType><SolventName>H2O</SolventName></Channel1SolventType>
+      <SelectedSolventChannel>Channel1</SelectedSolventChannel>
+      <Percentage>85</Percentage>
+    </SolventElement>
+    <SolventElement>
+      <Channel>Channel_B</Channel>
+      <Channel1SolventType><SolventName>MeOH</SolventName></Channel1SolventType>
+      <SelectedSolventChannel>Channel1</SelectedSolventChannel>
+      <Percentage>15</Percentage>
+    </SolventElement>
+  </SolventComposition>
+  <LowPressureLimit>0</LowPressureLimit>
+  <HighPressureLimit>600</HighPressureLimit>
+  <MaximumFlowRamp>100</MaximumFlowRamp>
+</PumpMethod>
+"""
+
+_METHOD_COLUMN = """<?xml version="1.0" encoding="utf-8"?>
+<ColumnCompMethod ModuleType="G7116A">
+  <LeftTemperatureControl>
+    <TemperatureControlMode>TemperatureSet</TemperatureControlMode>
+    <Temperature>30</Temperature>
+    <NotReadyLimit><EquilibrationTime>0</EquilibrationTime></NotReadyLimit>
+  </LeftTemperatureControl>
+  <RightTemperatureControl>
+    <TemperatureControlMode>TemperatureSet</TemperatureControlMode>
+    <Temperature>30</Temperature>
+    <NotReadyLimit><EquilibrationTime>0</EquilibrationTime></NotReadyLimit>
+  </RightTemperatureControl>
+  <EnforceColumnInformation><ColumnType /></EnforceColumnInformation>
+</ColumnCompMethod>
+"""
+
+_METHOD_ALS = """<?xml version="1.0" encoding="utf-8"?>
+<VialSamplerMethod ModuleType="G7129A">
+  <ConfigurationXml>&lt;VialSamplerConfig&gt;&lt;SerialNumber&gt;SN0000001&lt;/SerialNumber&gt;&lt;IPAddress&gt;10.0.0.2&lt;/IPAddress&gt;&lt;Syringe&gt;&lt;InjectionVolume&gt;100&lt;/InjectionVolume&gt;&lt;/Syringe&gt;&lt;LoopCapillary&gt;&lt;InjectionVolume&gt;100&lt;/InjectionVolume&gt;&lt;/LoopCapillary&gt;&lt;/VialSamplerConfig&gt;</ConfigurationXml>
+  <Auxiliary><DrawSpeed>200</DrawSpeed><EjectSpeed>400</EjectSpeed><WaitTimeAfterDraw>1.2</WaitTimeAfterDraw></Auxiliary>
+  <Injection>
+    <InjectionMode>VialSamplerInjectionModeEnum_NeedleWash</InjectionMode>
+    <InjectionVolume>2</InjectionVolume>
+    <NeedleWash><NeedleWashLocation>VialSamplerNeedleWashLocationEnum_FlushPort</NeedleWashLocation><WashTime>3</WashTime></NeedleWash>
+  </Injection>
+</VialSamplerMethod>
+"""
+
+
 def make_fake_d(
     root: Path,
     *,
@@ -80,6 +146,8 @@ def make_fake_d(
     with_msts: bool = True,
     with_contents: bool = True,
     with_sample_info: bool = True,
+    with_method: bool = True,
+    method_name: str = "test method.m",
     msts_body: str | None = None,
 ) -> Path:
     """生成一个最小的安捷伦 ``.d`` 目录。
@@ -98,6 +166,8 @@ def make_fake_d(
     :param with_msts: 是否生成 ``MSTS.xml``。
     :param with_contents: 是否生成 ``Contents.xml``。
     :param with_sample_info: 是否生成 ``sample_info.xml``。
+    :param with_method: 是否生成方法目录（``AcqData/<方法名>.m/`` 与三个模块 XML）。
+    :param method_name: 方法目录名；真实文件里它等于方法名（含空格、大小写不一）。
     :param msts_body: 直接指定 ``MSTS.xml`` 内容（用于构造损坏的 XML）。
     :returns: 生成的 ``.d`` 目录路径。
     """
@@ -120,6 +190,12 @@ def make_fake_d(
         (acq / "sample_info.xml").write_text(
             _SAMPLE_INFO.format(sample=sample), encoding="utf-8"
         )
+    if with_method:
+        method_dir = acq / method_name
+        method_dir.mkdir(parents=True, exist_ok=True)
+        (method_dir / "BinPump_1.xml").write_text(_METHOD_PUMP, encoding="utf-8")
+        (method_dir / "TCC_1.xml").write_text(_METHOD_COLUMN, encoding="utf-8")
+        (method_dir / "ALS_1.xml").write_text(_METHOD_ALS, encoding="utf-8")
     if with_profile:
         (acq / "MSProfile.bin").write_bytes(b"\x00" * 1024)
     if with_peak:

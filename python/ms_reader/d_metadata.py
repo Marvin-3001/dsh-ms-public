@@ -8,6 +8,8 @@
 * ``sample_info.xml``：样品名、进样位置、方法路径等（**全量字段**，不再只取白名单）。
 * ``Devices.xml``：设备清单 —— 序列号、固件、驱动、型号（LC-MS 数据里还带 LC 设备）。
 * ``sequence.xml``：进样体积、样品类型、瓶位、方法名。
+* ``AcqData/<方法名>.m/``：方法参数（``BinPump_1.xml`` / ``TCC_1.xml`` / ``ALS_1.xml``），
+  由 :mod:`ms_reader.method_metadata` 读——梯度、流速、柱温、进样参数都在这里。
 
 先读元数据再转换有两个直接好处：转换前就能回答「这个文件有什么」，
 转换后又能拿扫描数核对 msconvert 是否静默截断。
@@ -23,6 +25,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from .errors import MsError
+from .method_metadata import read_method
 
 # Contents.xml 里几个枚举字段的取值含义。
 _ACQ_STATUS = {0: "init", 1: "acquiring", 2: "complete"}
@@ -427,6 +430,8 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
     sample_fields = _read_sample_fields(acq_data)
     devices = _read_devices(acq_data)
     sequence, sequence_status = _read_sequence(acq_data)
+    method, method_warnings = read_method(acq_data)
+    warnings.extend(method_warnings)
 
     if not segments:
         warnings.append("MSTS.xml 缺失或不可解析，无法从文件本身获得扫描数。")
@@ -520,6 +525,9 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
         "sequence": sequence,
         # 显式状态：`{}` 本身分不清"没有这个文件"与"文件在但读不出"。
         "sequenceStatus": sequence_status,
+        # 方法参数（LC 泵/柱温箱/进样器）。方法文件不在 ``sourceFiles`` 里，
+        # 所以身份（哈希）由这里自己记；读不到时只有 ``status``。
+        "method": method,
         "acquisition": _build_acquisition(
             contents=contents,
             devices=devices,
