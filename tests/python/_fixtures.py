@@ -173,6 +173,12 @@ SCIC_AUTO_MS2 = SCIC_MS1.replace(
 ).replace(
     "<ParentID>TS_1_AcqMS1</ParentID>", "<ParentID>TS_1_AcqAutoMS2</ParentID>"
 ).replace(
+    # 真实的 AutoMS2 扫描段**没有** Collision Energy 那一行：碰撞能在 MS/MS 侧（固定值）。
+    "<SectionInfo><Name>Collision Energy</Name><ID>CollisionEnergy</ID><Value>0</Value>"
+    "<ParentID>ScanSegment_1</ParentID><ParentName>Scan Segments</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>",
+    "",
+).replace(
     "<ID>MinRange</ID>", "<ID>MS1MinRange</ID>"
 ).replace(
     "<ID>MaxRange</ID>", "<ID>MS1MaxRange</ID>"

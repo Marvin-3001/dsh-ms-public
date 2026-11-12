@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 import _bootstrap  # noqa: F401
-from _fixtures import make_fake_d, make_mzml
+from _fixtures import SCIC_AUTO_MS2, acqmethod_xml, make_fake_d, make_mzml
 
 from ms_reader.eic import rt_axis_digest
 from ms_reader.errors import MsError
@@ -529,6 +529,47 @@ class ProbeTests(unittest.TestCase):
 
         self.assertNotIn("sourceFilesLocation", acquisition)
         self.assertEqual(acquisition["sourceFiles"][1]["location"], "file:///B")
+
+    def test_probe_summary_carries_polarity_and_collision_energy(self) -> None:
+        # T1 的六个字段里，极性/碰撞能来自方法报告的扫描段——摘要也要能拿到。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = self._devices(root)
+            summary = MsService().probe(d_dir, output_dir=root / "out")
+
+        method_summary = summary["method"]["summary"]
+        self.assertEqual(method_summary["polarity"], "Positive")
+        self.assertEqual(method_summary["collisionEnergyV"], 0.0)
+
+    def test_probe_summary_reports_the_msms_collision_energy_of_an_automs2_method(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = make_fake_d(root, acqmethod_body=acqmethod_xml(SCIC_AUTO_MS2))
+            summary = MsService().probe(d_dir, output_dir=root / "out")
+
+        method_summary = summary["method"]["summary"]
+        # AutoMS2 的扫描段没有 CE 那一行，碰撞能在 MS/MS 侧。
+        self.assertEqual(method_summary["msmsCollisionEnergyV"], 10.0)
+        self.assertNotIn("collisionEnergyV", method_summary)
+
+    def test_the_summary_drops_a_value_the_segments_disagree_on(self) -> None:
+        # 摘要只能给一个值；多个扫描段说法不一致时宁可不说，也不"取第一个"。
+        from ms_reader.service import _method_view
+
+        method = {
+            "status": "parsed",
+            "ms": {
+                "experiments": [
+                    {"polarity": "Positive", "collisionEnergyV": 0.0},
+                    {"polarity": "Negative", "collisionEnergyV": 20.0},
+                ]
+            },
+        }
+
+        summary = _method_view(method, "summary").get("summary", {})
+
+        self.assertNotIn("polarity", summary)
+        self.assertNotIn("collisionEnergyV", summary)
 
     def test_probe_levels_on_mzml_reports_per_level_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

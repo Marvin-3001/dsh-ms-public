@@ -427,8 +427,14 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   `method.status` 明说 `parsed` / `partial` / `missing` / `unsupported` / `unparsed`——
   GC 的那套方法文件（`acqmeth.txt` 等）不是这一套，报 `unsupported`；`<Timetable />` 是空表时
   给 `gradientStatus="absent"`，不写成"梯度为空"。
-- **`metadataDepth=summary` 只给 `method.summary`**（流速、梯度首末、柱温、进样体积、文件数；
-  GC 数据另给 `ionSource`），完整梯度表与文件哈希要 `full`。
+- **`metadataDepth=summary` 只给 `method.summary`**（流速、梯度首末、柱温、进样体积、极性、
+  碰撞能、文件数；GC 数据另给 `ionSource`），完整梯度表与文件哈希要 `full`。
+  **多个扫描段说法不一致的字段不进摘要**：摘要只能给一个值，"取第一个"会在多段方法上说出一句
+  不成立的话；那种情况到 `full` 里看分段。碰撞能分 `collisionEnergyV`（扫描段）与
+  `msmsCollisionEnergyV`（MS/MS 侧固定值）两个键，不合并。
+- **进样体积有三个来源**：`sequence.xml` → `sample_info.xml` → 方法里的自动进样器。
+  取值按这个顺序，`provenance["sample.injectionVolumeUl"]` 指明实际用了哪一个；三处**不一致**时
+  `sample.injectionVolumeConflict` 把每个来源的值都列出来，不挑一个装作没看见。
 - **方法报告（`AcqData/AcqMethod.xml`）单独记**：`method.ms`（实验类型、电离方式、质心阈值、
   源参数、`experiments[]`）与 `method.identity`（方法名/版本/预计时长/创建与修改时间），
   `method.msStatus` 用同一套五态说明这一半读没读到。**`experiments[]` 是按"模式 × 时间段 ×

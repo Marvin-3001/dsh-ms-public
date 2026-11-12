@@ -290,12 +290,32 @@ def _iso_time(timestamp: float) -> str:
     )
 
 
+#: 方法里进样体积的来源标签（与 ``devices.xml`` / ``msaccess:metadata`` 同一套写法）。
+_METHOD_INJECTION_SOURCE = "method.lc.autosampler"
+
+
+def _method_injection_volume(method: dict[str, object] | None) -> float | None:
+    """方法块里进样器的进样体积（``method.lc.autosampler.injectionVolumeUl``）。"""
+
+    if not isinstance(method, dict):
+        return None
+    lc = method.get("lc")
+    if not isinstance(lc, dict):
+        return None
+    sampler = lc.get("autosampler")
+    if not isinstance(sampler, dict):
+        return None
+    value = sampler.get("injectionVolumeUl")
+    return float(value) if isinstance(value, (int, float)) else None
+
+
 def _build_acquisition(
     *,
     contents: dict[str, object],
     devices: list[dict[str, object]],
     sample_fields: dict[str, str],
     sequence: dict[str, object],
+    method: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """把旁挂 XML 的字段归并成一个 ``acquisition`` 块（缺的键不出现）。"""
 
@@ -355,19 +375,31 @@ def _build_acquisition(
         sample["sampleType"] = sequence["sampleType"]
 
     # -- 归一化键：供应商标的字段名随语言/版本变，这里固定成英文键 + 单位 ----------
-    injection: float | str | None = None
-    injection_source = "sequence.xml"
+    # 进样体积有三个可能的来源：序列、样品信息、方法（自动进样器的设置）。三者
+    # 都可能缺、也都可能互相不一致；**不挑一个装作没看见**，不一致时把三源都报出来。
+    injection_sources: dict[str, float | str] = {}
     if sequence.get("injectionVolume"):
-        injection = _number_or_text(str(sequence["injectionVolume"]))
-    else:
-        for field in _INJECTION_VOLUME_FIELDS:
-            if sample_fields.get(field):
-                injection = _number_or_text(sample_fields[field])
-                injection_source = "sample_info.xml"
-                break
-    if injection is not None:
-        sample["injectionVolumeUl"] = injection
-        provenance["sample.injectionVolumeUl"] = injection_source
+        injection_sources["sequence.xml"] = _number_or_text(
+            str(sequence["injectionVolume"])
+        )
+    for field in _INJECTION_VOLUME_FIELDS:
+        if sample_fields.get(field):
+            injection_sources["sample_info.xml"] = _number_or_text(
+                sample_fields[field]
+            )
+            break
+    method_injection = _method_injection_volume(method)
+    if method_injection is not None:
+        injection_sources[_METHOD_INJECTION_SOURCE] = method_injection
+
+    for source in ("sequence.xml", "sample_info.xml", _METHOD_INJECTION_SOURCE):
+        if source in injection_sources:
+            sample["injectionVolumeUl"] = injection_sources[source]
+            provenance["sample.injectionVolumeUl"] = source
+            break
+    distinct = {str(value) for value in injection_sources.values()}
+    if len(distinct) > 1:
+        sample["injectionVolumeConflict"] = injection_sources
 
     dilution = sequence.get("dilution") or sample_fields.get("Dilution")
     if dilution:
@@ -533,6 +565,7 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
             devices=devices,
             sample_fields=sample_fields,
             sequence=sequence,
+            method=method,
         ),
         "hasProfileData": has_profile,
         "hasPeakData": has_peak,

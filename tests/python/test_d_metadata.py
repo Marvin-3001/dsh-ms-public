@@ -325,6 +325,46 @@ class DMetadataTests(unittest.TestCase):
             acquisition["provenance"]["sample.injectionVolumeUl"], "sample_info.xml"
         )
 
+    def test_the_method_is_the_last_resort_for_the_injection_volume(self) -> None:
+        # 默认夹具的 sample_info 没有 Inj Vol、也没有 sequence：值来自方法里的自动进样器。
+        acquisition = read_d_metadata(make_fake_d(self.root))["acquisition"]
+
+        self.assertEqual(acquisition["sample"]["injectionVolumeUl"], 2.0)
+        self.assertEqual(
+            acquisition["provenance"]["sample.injectionVolumeUl"],
+            "method.lc.autosampler",
+        )
+        self.assertNotIn("injectionVolumeConflict", acquisition["sample"])
+
+    def test_a_disagreeing_injection_volume_reports_every_source(self) -> None:
+        # 样品信息写 10、方法里是 2：不挑一个装作没看见，三源都报出来。
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "sample_info.xml").write_text(
+            _REAL_SAMPLE_INFO.replace("<Value>2</Value>", "<Value>10</Value>"),
+            encoding="utf-8",
+        )
+
+        sample = read_d_metadata(d_dir)["acquisition"]["sample"]
+
+        self.assertEqual(sample["injectionVolumeUl"], 10.0)
+        self.assertEqual(
+            sample["injectionVolumeConflict"],
+            {"sample_info.xml": 10.0, "method.lc.autosampler": 2.0},
+        )
+
+    def test_agreeing_sources_do_not_produce_a_conflict(self) -> None:
+        # 序列、样品信息、方法三处都写 2：一致时不该多出一个 conflict 键。
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "sequence.xml").write_text(_SEQUENCE, encoding="utf-8")
+        (d_dir / "AcqData" / "sample_info.xml").write_text(
+            _REAL_SAMPLE_INFO, encoding="utf-8"
+        )
+
+        sample = read_d_metadata(d_dir)["acquisition"]["sample"]
+
+        self.assertEqual(sample["injectionVolumeUl"], 2.0)
+        self.assertNotIn("injectionVolumeConflict", sample)
+
     def test_sample_info_supplies_the_normalized_names_and_dilution(self) -> None:
         d_dir = make_fake_d(self.root)
         body = """<?xml version="1.0"?>
