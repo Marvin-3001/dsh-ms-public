@@ -104,6 +104,7 @@ def op_probe(args: dict[str, Any]) -> dict[str, Any]:
         metadata_depth=_optional(args, "metadataDepth", str)
         or DEFAULT_METADATA_DEPTH,
         levels=bool(args.get("levels", False)),
+        redact_paths=bool(args.get("redactPaths", True)),
         msconvert_path=_optional(args, "msconvertPath", str),
         timeout_s=_optional(args, "timeoutS", (int, float)),
     )

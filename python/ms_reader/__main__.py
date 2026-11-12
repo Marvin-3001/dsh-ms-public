@@ -145,6 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="额外给出逐级谱数（Thermo 会多跑一次 spectrum_table，数秒）",
     )
+    probe.add_argument(
+        "--no-redact-paths",
+        action="store_true",
+        help="不把样品/方法路径换成本文件名占位（默认脱敏；只在本机排查时用）",
+    )
     probe.add_argument("--msconvert-path", default=None)
 
     convert = subparsers.add_parser("convert", help="厂商原始数据转 mzML")
@@ -259,6 +264,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 deep=not args.shallow,
                 metadata_depth=args.metadata_depth,
                 levels=args.levels,
+                redact_paths=not args.no_redact_paths,
                 msconvert_path=args.msconvert_path,
             )
 

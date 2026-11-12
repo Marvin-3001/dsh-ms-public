@@ -23,6 +23,7 @@ from .converter import (
 from .chromatogram import catalog, curve, find, inline_entries
 from .d_metadata import read_d_metadata
 from .method_metadata import read_method
+from .redaction import redact_metadata, redact_path
 from .eic import extract_eic
 from .errors import MsError
 from .export import (
@@ -179,7 +180,8 @@ def _write_method_snapshot(source_path: Path, mzml_path: object) -> str:
     target = Path(str(mzml_path)).with_suffix(".method.json")
     target.write_text(
         json.dumps(
-            {"source": str(source_path.resolve()), "method": method},
+            # 快照会被归档/引用：`source` 只留文件名占位，不写本机目录。
+            {"source": redact_path(str(source_path.resolve())), "method": method},
             ensure_ascii=False,
             indent=2,
         ),
@@ -516,6 +518,7 @@ class MsService:
         deep: bool = True,
         metadata_depth: str = DEFAULT_METADATA_DEPTH,
         levels: bool = False,
+        redact_paths: bool = True,
         msconvert_path: str | Path | None = None,
         timeout_s: float | None = None,
     ) -> dict[str, object]:
@@ -534,6 +537,9 @@ class MsService:
             （展开设备清单与全部样品字段，仍有上限）。
         :param levels: 为真时额外给出 ``spectrumCounts``。Thermo 走一次
             ``spectrum_table``（实测 5.46 s），所以**默认关闭**。
+        :param redact_paths: 为真（默认）时把**数据描述**里的本机路径换成本文件名占位
+            （``sample`` / ``sampleFields`` / ``sourceFilesLocation``）；工作流路径
+            （``path`` / ``outputDir`` / ``cachedMzml.path``）不动，否则下一步没得接。
         """
 
         if metadata_depth not in METADATA_DEPTHS:
@@ -549,7 +555,10 @@ class MsService:
         if _is_mzml(source_path):
             if not source_path.is_file():
                 raise MsError("NOT_A_FILE", f"{source_path} 不是文件。")
-            return self._probe_mzml(source_path, deep=deep, levels=levels, depth=metadata_depth)
+            result = self._probe_mzml(
+                source_path, deep=deep, levels=levels, depth=metadata_depth
+            )
+            return redact_metadata(result) if redact_paths else result
 
         source_format = detect_source_format(source_path)
         if source_format.vendor == "agilent":
@@ -603,7 +612,8 @@ class MsService:
             ),
         }
         metadata["outputDir"] = str(resolve_output_dir(output_dir))
-        return _finish_acquisition(metadata, metadata_depth)
+        result = _finish_acquisition(metadata, metadata_depth)
+        return redact_metadata(result) if redact_paths else result
 
     def _probe_mzml(
         self, source_path: Path, *, deep: bool, levels: bool, depth: str

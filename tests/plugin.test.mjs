@@ -673,3 +673,19 @@ test('outside a session no outputDir is sent, leaving the worker default in char
   await probe.execute({ source: 'C:/data/sample.d' }, inSession(undefined))
   assert.equal('outputDir' in bridge.calls[0].args, false)
 })
+
+test('the probe forwards the redactPaths switch to the worker', async () => {
+  // 缺陷现场：schema 里写了 `redactPaths`，但 `execute` 的显式白名单漏了它——
+  // 工具层传 false 仍然脱敏，而单看 schema 完全正常。
+  const bridge = recordingBridge()
+  const probe = buildTools(bridge, undefined).find((tool) => tool.name === 'ms_probe')
+  await probe.execute({ source: 'C:/data/sample.d' }, inSession(WORKSPACE))
+  await probe.execute(
+    { source: 'C:/data/sample.d', redactPaths: false },
+    inSession(WORKSPACE),
+  )
+
+  // 不传就不发键：worker 自己的默认是 true，与"显式传 true"不是同一件事。
+  assert.equal('redactPaths' in bridge.calls[0].args, false)
+  assert.equal(bridge.calls[1].args.redactPaths, false)
+})
