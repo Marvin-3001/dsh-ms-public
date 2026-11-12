@@ -571,6 +571,74 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn("polarity", summary)
         self.assertNotIn("collisionEnergyV", summary)
 
+    def test_full_acquisition_appends_the_method_files(self) -> None:
+        # 方法文件不在 mzML/msaccess 的 sourceFiles 里：审计要能在源文件账上看到它们。
+        from ms_reader.service import _finish_acquisition
+
+        method = {
+            "status": "parsed",
+            "provenance": {
+                "AcqMethod.xml": {},
+                "BinPump_1.xml": {},
+                "TCC_1.xml": {},
+            },
+        }
+        result = {
+            "method": method,
+            "acquisition": {
+                "sourceFiles": [{"id": "AcqMethod.xml", "name": "AcqMethod.xml"}],
+            },
+        }
+
+        out = _finish_acquisition(result, "full")
+        files = out["acquisition"]["sourceFiles"]
+
+        # msaccess 已经列过的 AcqMethod.xml 不重复；其余按来源标出来。
+        self.assertEqual([item["name"] for item in files].count("AcqMethod.xml"), 1)
+        appended = [item for item in files if item.get("source") == "method-dir"]
+        self.assertEqual(
+            [item["name"] for item in appended], ["BinPump_1.xml", "TCC_1.xml"]
+        )
+
+    def test_the_summary_counts_method_files_separately(self) -> None:
+        # 厂商声明的 sourceFiles 与插件从方法目录读到的文件来源不同，不能混成一个计数。
+        from ms_reader.service import _finish_acquisition
+
+        method = {
+            "status": "parsed",
+            "provenance": {"BinPump_1.xml": {}, "TCC_1.xml": {}},
+        }
+
+        out = _finish_acquisition(
+            {"method": method, "acquisition": {"sourceFiles": []}}, "summary"
+        )
+
+        self.assertEqual(out["acquisition"]["methodFileCount"], 2)
+        self.assertNotIn("sourceFiles", out["acquisition"])
+
+    def test_convert_writes_a_method_snapshot_next_to_the_mzml(self) -> None:
+        # mzML 不携带方法：只归档 mzML 会把梯度/柱温丢掉，快照与 mzML 同名落盘。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = make_fake_d(root)
+            out = root / "out"
+            out.mkdir()
+            mzml = out / "sample.mzML"
+            mzml.write_bytes(b"<mzML/>")
+
+            def fake_convert(source: object, output_dir: object, **kwargs: object) -> dict:
+                return {"status": "converted", "mzmlPath": str(mzml), "warnings": []}
+
+            with patch("ms_reader.service.convert_to_mzml", fake_convert):
+                result = MsService().convert(d_dir, output_dir=out)
+
+            snapshot = Path(result["methodJsonPath"])
+            self.assertEqual(snapshot.name, "sample.method.json")
+            payload = json.loads(snapshot.read_text(encoding="utf-8"))
+            self.assertEqual(payload["method"]["status"], "parsed")
+            self.assertIn("BinPump_1.xml", payload["method"]["provenance"])
+            self.assertIn("source", payload)
+
     def test_probe_levels_on_mzml_reports_per_level_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

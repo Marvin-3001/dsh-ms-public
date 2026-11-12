@@ -372,10 +372,8 @@ def _read_lc(acq: Path, warnings: list[str]) -> dict[str, object]:
 
     files, matched = _module_files(directory)
     if not files:
-        warnings.append(
-            f"方法目录 {directory.name!r} 里没有 BinPump/TCC/ALS 这类模块 XML，"
-            "方法参数读不到（这一代或这一类方法文件不是这套）。"
-        )
+        # 提示语由调用方补：``unsupported`` 的措辞取决于 GC 那半读没读到
+        # （见 :func:`read_method`），这里先不下结论。
         return {"status": "unsupported", "directory": directory.name}
 
     for family, paths in matched.items():
@@ -848,6 +846,22 @@ def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
     method["gcStatus"] = gc_status
     if gc:
         method["gc"] = gc
+
+    if method.get("status") == "unsupported":
+        directory = method.get("directory")
+        if gc_status == "parsed":
+            # GC 的方法文件本来就不是 BinPump/TCC/ALS 那套。说"方法参数读不到"会与
+            # 同一份结果里的 ``summary.ionSource`` 并排时读起来自相矛盾。
+            # 也**不点名**那个文件：读成功了就不该在 warnings 里出现它的名字。
+            warnings.append(
+                f"方法目录 {directory!r} 里没有 LC 模块 XML（BinPump/TCC/ALS）——"
+                "GC 的方法参数在另一套文件里，离子源已经读到。"
+            )
+        else:
+            warnings.append(
+                f"方法目录 {directory!r} 里没有 BinPump/TCC/ALS 这类模块 XML，"
+                "方法参数读不到（这一代或这一类方法文件不是这套）。"
+            )
 
     provenance = method.get("provenance")
     if not isinstance(provenance, dict):

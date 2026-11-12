@@ -55,6 +55,14 @@ class GcMethodTests(unittest.TestCase):
         self.assertEqual(method["msStatus"], "missing")
         self.assertFalse(any("qqqacqmethod" in item for item in warnings), warnings)
 
+    def test_the_unsupported_warning_does_not_contradict_the_ion_source(self) -> None:
+        # 摘要里已经有 `ionSource`，警告就不能再说"方法参数读不到"——两句话并排自相矛盾。
+        method, warnings = read_method(self._gc())
+
+        self.assertEqual(method["gcStatus"], "parsed")
+        self.assertTrue(any("另一套" in item for item in warnings), warnings)
+        self.assertFalse(any("读不到" in item for item in warnings), warnings)
+
     def test_the_oven_and_run_time_are_not_copied_into_the_block(self) -> None:
         # `stopTime=1`（ByChromatographTime）不是运行时長；`solventDelay` 属于 GC 方法参数。
         method, _ = read_method(self._gc())

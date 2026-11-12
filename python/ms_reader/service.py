@@ -22,6 +22,7 @@ from .converter import (
 )
 from .chromatogram import catalog, curve, find, inline_entries
 from .d_metadata import read_d_metadata
+from .method_metadata import read_method
 from .eic import extract_eic
 from .errors import MsError
 from .export import (
@@ -166,6 +167,53 @@ def _msaccess_fragment(parsed: dict[str, object]) -> dict[str, object]:
     return fragment
 
 
+def _write_method_snapshot(source_path: Path, mzml_path: object) -> str:
+    """把方法块落成与 mzML 同名的 ``<stem>.method.json``。
+
+    mzML 的文件头**不携带 LC 方法**（梯度、柱温、进样参数只在 ``.d`` 里），所以只归档
+    mzML 会把方法丢掉。快照的内容就是 ``ms_probe`` 的 ``method`` 块（含方法文件哈希），
+    与 mzML 放在同一目录，Data Availability 里写"mzML + method.json"即可。
+    """
+
+    method, _ = read_method(source_path / "AcqData")
+    target = Path(str(mzml_path)).with_suffix(".method.json")
+    target.write_text(
+        json.dumps(
+            {"source": str(source_path.resolve()), "method": method},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return str(target)
+
+
+def _append_method_files(
+    source_files: list[object], method: object
+) -> list[object]:
+    """把方法文件补进 ``sourceFiles``，并标出来自方法目录。
+
+    方法文件不在 mzML / ``msaccess`` 声明的源文件里——审计要能回答"方法 XML 在不在
+    这份数据的源文件账上"。它们单独追加、**不占**厂商列表的 8 条上限；同名条目
+    （``AcqMethod.xml`` 常被 ``msaccess`` 列过）不重复。
+    """
+
+    if not isinstance(method, dict):
+        return source_files
+    provenance = method.get("provenance")
+    if not isinstance(provenance, dict):
+        return source_files
+    known = {
+        item.get("name") for item in source_files if isinstance(item, dict)
+    }
+    extra = [
+        {"name": name, "source": "method-dir"}
+        for name in provenance
+        if name not in known
+    ]
+    return list(source_files) + extra
+
+
 def _method_view(method: dict[str, object], depth: str) -> dict[str, object]:
     """``summary`` 只留"能回答方法问题"的几项，``full`` 给完整方法块。
 
@@ -272,7 +320,8 @@ def _finish_acquisition(
         source_files = acquisition.get("sourceFiles")
         if isinstance(source_files, list):
             kept, omitted = _bounded(source_files, MAX_SOURCE_FILES)
-            acquisition["sourceFiles"] = _collapse_locations(kept, acquisition)
+            kept = _collapse_locations(kept, acquisition)
+            acquisition["sourceFiles"] = _append_method_files(kept, result.get("method"))
             if omitted:
                 acquisition["sourceFilesOmitted"] = omitted
         software = acquisition.get("software")
@@ -312,6 +361,11 @@ def _finish_acquisition(
     fields = result.pop("sampleFields", None)
     if isinstance(fields, dict):
         result["sampleFieldCount"] = len(fields)
+    # 摘要里 ``sourceFiles`` 只剩厂商侧计数；方法文件单独报一个数——
+    # 两类文件的来源不同（厂商声明 vs 插件从方法目录读到的），不能混成一个。
+    method_view = result.get("method")
+    if isinstance(method_view, dict) and isinstance(method_view.get("files"), int):
+        acquisition["methodFileCount"] = method_view["files"]
     return result
 
 
@@ -792,6 +846,19 @@ class MsService:
             source_path, output_dir, overwrite=overwrite, **options  # type: ignore[arg-type]
         )
         outcome["outputDir"] = str(resolve_output_dir(output_dir))
+        if detect_source_format(source_path).vendor == "agilent" and outcome.get("mzmlPath"):
+            # 转换成功不等于方法被归档：mzML 不带方法，方法只在 .d 里。
+            try:
+                outcome["methodJsonPath"] = _write_method_snapshot(
+                    source_path, outcome["mzmlPath"]
+                )
+            except OSError as error:
+                warnings = list(outcome.get("warnings") or [])  # type: ignore[arg-type]
+                warnings.append(
+                    f"方法快照没有写成（{error.strerror or error}）："
+                    "梯度/柱温只留在原始 .d 里。"
+                )
+                outcome["warnings"] = warnings
         return outcome
 
     def tic(
