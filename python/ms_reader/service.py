@@ -201,9 +201,16 @@ def _method_view(method: dict[str, object], depth: str) -> dict[str, object]:
     if "injectionVolumeUl" in sampler:
         summary["injectionVolumeUl"] = sampler["injectionVolumeUl"]
 
+    # GC 数据没有 LC 那块，摘要用离子源回答"这是什么离子化"。
+    gc = _dict(method.get("gc"))
+    if gc.get("ionSource"):
+        summary["ionSource"] = gc["ionSource"]
+
     view: dict[str, object] = {"status": method.get("status")}
     if method.get("msStatus"):
         view["msStatus"] = method["msStatus"]
+    if method.get("gcStatus"):
+        view["gcStatus"] = method["gcStatus"]
     if method.get("directory"):
         view["directory"] = method["directory"]
     if summary:

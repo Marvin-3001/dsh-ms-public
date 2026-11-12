@@ -427,8 +427,8 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   `method.status` 明说 `parsed` / `partial` / `missing` / `unsupported` / `unparsed`——
   GC 的那套方法文件（`acqmeth.txt` 等）不是这一套，报 `unsupported`；`<Timetable />` 是空表时
   给 `gradientStatus="absent"`，不写成"梯度为空"。
-- **`metadataDepth=summary` 只给 `method.summary`**（流速、梯度首末、柱温、进样体积、文件数），
-  完整梯度表与文件哈希要 `full`。
+- **`metadataDepth=summary` 只给 `method.summary`**（流速、梯度首末、柱温、进样体积、文件数；
+  GC 数据另给 `ionSource`），完整梯度表与文件哈希要 `full`。
 - **方法报告（`AcqData/AcqMethod.xml`）单独记**：`method.ms`（实验类型、电离方式、质心阈值、
   源参数、`experiments[]`）与 `method.identity`（方法名/版本/预计时长/创建与修改时间），
   `method.msStatus` 用同一套五态说明这一半读没读到。**`experiments[]` 是按"模式 × 时间段 ×
@@ -436,6 +436,10 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   不会被压成一句 `collisionEnergy: 0`；文件里没有碰撞能那一行时就不给这个键。
 - **方法报告里的完整 `MethodPath` 不回传**：`sample.Method` 里已经有一份完整路径，
   再抄一次只是重复内部路径；`method.identity.name` 只给文件名。
+- **GC 的数据另外读 `qqqacqmethod.xml`**：只取 `ionSource`（如 `EI`）、`msInstrument`、
+  `tuneFile`，放在 `method.gc`，`method.gcStatus` 说读没读到。**不读柱箱程序、进样口、运行时长**：
+  那份文件里的 `stopTime=1`（`ByChromatographTime`）与 GC 方法报告里的"运行时间 34 min"不是一回事，
+  混用会被当成运行时长；GC 的方法参数留到单独一轮。没有这个文件时 `gcStatus="missing"`、不报警告。
 - **方法文件的身份由插件自己算**：`method.provenance` 给每个文件的尺寸与 sha256——
   它们不出现在 mzML 或 `msaccess` 的 `sourceFiles` 里，所以"方法就是这一份"只能由这里证明。
   不记文件 mtime：那是文件的修改时间，不是方法的（方法的创建/修改时间在方法报告里）。

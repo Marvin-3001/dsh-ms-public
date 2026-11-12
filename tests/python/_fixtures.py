@@ -253,6 +253,20 @@ def acqmethod_xml(
     )
 
 
+#: GC 的机器可读方法（``MSAcqMethod``）。真实文件里还有 ``stopTime`` / ``solventDelay``
+#: 与柱箱区段——这里**故意留着**，用来钉住"不把这些塞进 ``method.gc``"。
+_GC_METHOD = """<?xml version="1.0"?>
+<MSAcqMethod xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <msInstrument>QQQ</msInstrument>
+  <ionSource>EI</ionSource>
+  <tuneFile>atunes.eiex.jtune.xml</tuneFile>
+  <stopMode>ByChromatographTime</stopMode>
+  <stopTime>1</stopTime>
+  <solventDelay>2</solventDelay>
+</MSAcqMethod>
+"""
+
+
 def make_fake_d(
     root: Path,
     *,
@@ -273,6 +287,8 @@ def make_fake_d(
     method_name: str = "test method.m",
     with_acqmethod: bool = True,
     acqmethod_body: str | None = None,
+    with_gc_method: bool = False,
+    gc_method_body: str | None = None,
     msts_body: str | None = None,
 ) -> Path:
     """生成一个最小的安捷伦 ``.d`` 目录。
@@ -295,6 +311,8 @@ def make_fake_d(
     :param method_name: 方法目录名；真实文件里它等于方法名（含空格、大小写不一）。
     :param with_acqmethod: 是否生成 ``AcqData/AcqMethod.xml``（方法报告）。
     :param acqmethod_body: 直接指定 ``AcqMethod.xml`` 内容（用于构造损坏/异形的方法报告）。
+    :param with_gc_method: 是否生成 GC 的 ``qqqacqmethod.xml``（放在方法目录里）。
+    :param gc_method_body: 直接指定 ``qqqacqmethod.xml`` 内容。
     :param msts_body: 直接指定 ``MSTS.xml`` 内容（用于构造损坏的 XML）。
     :returns: 生成的 ``.d`` 目录路径。
     """
@@ -327,6 +345,13 @@ def make_fake_d(
         (acq / "AcqMethod.xml").write_text(acqmethod_body, encoding="utf-8")
     elif with_acqmethod:
         (acq / "AcqMethod.xml").write_text(acqmethod_xml(), encoding="utf-8")
+    if gc_method_body is not None or with_gc_method:
+        gc_dir = acq / method_name
+        gc_dir.mkdir(parents=True, exist_ok=True)
+        (gc_dir / "qqqacqmethod.xml").write_text(
+            gc_method_body if gc_method_body is not None else _GC_METHOD,
+            encoding="utf-8",
+        )
     if with_profile:
         (acq / "MSProfile.bin").write_bytes(b"\x00" * 1024)
     if with_peak:

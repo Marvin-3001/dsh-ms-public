@@ -764,6 +764,61 @@ def _read_acqmethod(
     return ms, identity, status, warnings
 
 
+#: GC 的机器可读方法（``MSAcqMethod``）里能取的三项。
+#: **不取** ``stopTime`` / ``solventDelay``：``stopTime=1``（ByChromatographTime）与 GC
+#: 方法报告里的"运行时间 34 min"不是一回事，混进来会被当成运行时长读。
+_GC_METHOD_FIELDS: tuple[tuple[str, str], ...] = (
+    ("ionSource", "ionSource"),
+    ("msInstrument", "msInstrument"),
+    ("tuneFile", "tuneFile"),
+)
+
+
+def _read_gc_method(
+    acq: Path,
+) -> tuple[dict[str, object], str, dict[str, object], list[str]]:
+    """读 GC 的 ``qqqacqmethod.xml``（``MSAcqMethod``）：离子源与质谱型号。
+
+    GC 的 ``.d`` 没有 ``AcqMethod.xml``，方法参数是另一套文件（``acqmeth.txt`` /
+    ``qqqacqmethod.xml`` / ``.macaml``）。按决策只取**离子源**这一侧的三个字段；
+    柱箱程序与进样口留到单独一轮。
+
+    :returns: ``(gc, gcStatus, provenance, warnings)``。文件不存在时 ``missing`` 且
+        **不报警告**——LC 数据本来就没有它，喊一句只会变成噪音。
+    """
+
+    directory = _method_directory(acq)
+    if directory is None:
+        return {}, "missing", {}, []
+    path = directory / "qqqacqmethod.xml"
+    if not path.is_file():
+        return {}, "missing", {}, []
+
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError) as error:
+        return {}, "unparsed", {}, [
+            f"qqqacqmethod.xml 解析失败（{type(error).__name__}）：GC 的离子源读不到。"
+        ]
+
+    root_name = _local(root.tag)
+    if root_name != "MSAcqMethod":
+        return {}, "unsupported", {}, [
+            f"{path.name} 的根元素是 {root_name!r}，不是 GC 的 MSAcqMethod；离子源读不到。"
+        ]
+
+    gc: dict[str, object] = {}
+    for tag, key in _GC_METHOD_FIELDS:
+        value = _child_text(root, tag)
+        if value:
+            gc[key] = value
+    if not gc:
+        return {}, "unsupported", {}, [
+            "qqqacqmethod.xml 里没有 ionSource / msInstrument / tuneFile，离子源读不到。"
+        ]
+    return gc, "parsed", {path.name: _file_fingerprint(path)}, []
+
+
 def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
     """读一个 ``.d`` 的方法参数与方法身份。
 
@@ -772,7 +827,7 @@ def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
     （GC）与"这份数据没有方法报告"不会被混成一句话。
 
     :returns: ``(method, warnings)``。``method`` 至少带 ``status`` 与 ``msStatus``；
-        能读到时另有 ``directory``、``lc``、``ms``、``identity`` 与 ``provenance``。
+        能读到时另有 ``directory``、``lc``、``ms``、``identity``、``gc`` 与 ``provenance``。
     :raises: 不抛——方法读不到只是元数据不完整，不该让整次调查失败。
     """
 
@@ -787,10 +842,19 @@ def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
         method["identity"] = identity
     if ms:
         method["ms"] = ms
+
+    gc, gc_status, gc_provenance, gc_warnings = _read_gc_method(acq)
+    warnings.extend(gc_warnings)
+    method["gcStatus"] = gc_status
+    if gc:
+        method["gc"] = gc
+
+    provenance = method.get("provenance")
+    if not isinstance(provenance, dict):
+        provenance = {}
     if ms_status in ("parsed", "partial"):
-        provenance = method.get("provenance")
-        if not isinstance(provenance, dict):
-            provenance = {}
         provenance["AcqMethod.xml"] = _file_fingerprint(acq / "AcqMethod.xml")
+    provenance.update(gc_provenance)
+    if provenance:
         method["provenance"] = provenance
     return method, warnings
