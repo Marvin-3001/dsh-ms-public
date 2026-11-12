@@ -31,6 +31,48 @@
   "sizeMb": 32.28,
   "lastWriteTime": "2000-01-01T00:00:00+00:00",
   "warnings": [],
+  "acquisition": {
+    "source": "agilent-d",
+    "vendor": "Agilent",
+    "instrumentModel": "QTOF",
+    "instrumentSerial": "SN0000000",
+    "firmware": "00.000",
+    "software": [
+      {
+        "name": "MassHunter Data Acquisition",
+        "version": "8.0"
+      }
+    ],
+    "acquiredAt": "2000-01-01T00:00:00Z",
+    "sample": {
+      "position": "P1-A1",
+      "operator": "user"
+    },
+    "ionization": [
+      "microelectrospray"
+    ],
+    "analyzers": [
+      "quadrupole",
+      "time-of-flight"
+    ],
+    "detector": "microchannel plate detector",
+    "devicesCount": 3,
+    "sourceFilesCount": 22,
+    "provenance": {
+      "instrumentModel": "devices.xml",
+      "instrumentSerial": "devices.xml",
+      "firmware": "devices.xml",
+      "software": "contents.xml",
+      "acquiredAt": "contents.xml",
+      "sample": "sample_info.xml",
+      "ionization": "msaccess:metadata",
+      "analyzers": "msaccess:metadata",
+      "detector": "msaccess:metadata",
+      "devicesCount": "devices.xml",
+      "sourceFilesCount": "msaccess:metadata"
+    }
+  },
+  "sampleFieldCount": 20,
   "conversion": {
     "available": true,
     "status": "found_in_install_dir",

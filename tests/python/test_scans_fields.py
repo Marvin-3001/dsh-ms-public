@@ -184,7 +184,7 @@ class ScansTransitionFieldsTests(unittest.TestCase):
 
 
 class ScansCsvColumnsTests(unittest.TestCase):
-    def test_the_csv_carries_twelve_columns_and_blanks_are_empty(self) -> None:
+    def test_the_csv_carries_sixteen_columns_and_blanks_are_empty(self) -> None:
         records = [
             {
                 "scanIndex": 0,

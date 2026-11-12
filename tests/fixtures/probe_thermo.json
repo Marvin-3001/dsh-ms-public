@@ -15,6 +15,40 @@
   "rtEndMin": 1.5,
   "sizeMb": 12.5,
   "warnings": [],
+  "acquisition": {
+    "source": "thermo-raw",
+    "vendor": "Thermo Fisher Scientific",
+    "instrumentModel": "Test Orbitrap",
+    "instrumentSerial": "SN0000000",
+    "software": [
+      {
+        "name": "Xcalibur",
+        "version": "5.0"
+      }
+    ],
+    "sample": {
+      "name": "sample"
+    },
+    "acquiredAt": "2000-01-01T00:00:00Z",
+    "ionization": [
+      "electrospray ionization"
+    ],
+    "analyzers": [
+      "quadrupole",
+      "orbitrap"
+    ],
+    "detector": "inductive detector",
+    "provenance": {
+      "instrumentModel": "msaccess:run_summary",
+      "instrumentSerial": "msaccess:run_summary",
+      "acquiredAt": "msaccess:run_summary",
+      "ionization": "msaccess:metadata",
+      "analyzers": "msaccess:metadata",
+      "detector": "msaccess:metadata",
+      "software": "msaccess:metadata",
+      "sample": "msaccess:metadata"
+    }
+  },
   "conversion": {
     "available": true,
     "status": "found_in_install_dir",

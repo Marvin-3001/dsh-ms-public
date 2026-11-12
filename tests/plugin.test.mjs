@@ -301,12 +301,51 @@ test('render summarizes a Thermo raw probe without confusing the two kinds', () 
   const value = fixture('probe_thermo')
   const blocks = tool.output.render({ source: 'sample.raw' }, value)
 
-  assert.match(blocks[0].text, /Test Orbitrap/)
+  // 机型/电离/序列号都从 `acquisition` 取（平铺旧键只在旧载荷里才有）。
+  assert.match(blocks[0].text, /Test Orbitrap \(electrospray ionization\)/)
+  assert.match(blocks[0].text, /Thermo Fisher Scientific/)
   assert.match(blocks[0].text, /42 MS1 spectra/)
   assert.match(blocks[0].text, /SN0000000/)
   // Thermo 的字段名与安捷伦不同，渲染不应退化成 "undefined"。
   assert.doesNotMatch(blocks[0].text, /undefined/)
   assert.ok(blocks[0].text.length < 7000, 'rendered Thermo probe must stay bounded')
+})
+
+test('a Thermo payload without acquisition still renders from the flat keys', () => {
+  // D6 之前平铺键还在：没有 `acquisition` 的旧载荷/旧档案必须照旧可读。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const blocks = tool.output.render({ source: 'sample.raw' }, fixture('probe_thermo_mrm'))
+
+  assert.match(blocks[0].text, /Test Triple Quad/)
+  assert.match(blocks[0].text, /SN0000000/)
+  assert.doesNotMatch(blocks[0].text, /undefined/)
+})
+
+test('a full-depth probe payload keeps its device list out of the headline', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const base = fixture('probe')
+  const value = {
+    ...base,
+    acquisition: {
+      ...base.acquisition,
+      devices: [
+        { role: 'ms', name: 'QTOF', model: 'G6546A', serial: 'SN0000000' },
+        { role: 'auxiliary', name: 'BinPump', model: 'G7112B', serial: 'SN0000001' },
+        { role: 'auxiliary', name: 'TCC', model: 'G7116A', serial: 'SN0000002' },
+      ],
+      sampleFields: { 'Sample Position': 'P1-A1', 'Inj Vol (µl)': '5' },
+      sourceFiles: [{ name: 'AcqMethod.xml' }, { name: 'MSScan.bin' }],
+    },
+  }
+  const blocks = tool.output.render({ source: 'x.d' }, value)
+  const headline = blocks[0].text.split('\n')[0]
+
+  assert.match(headline, /QTOF \(microelectrospray\)/)
+  // 仅换成 full 深度不该把设备清单塞进标题。
+  assert.doesNotMatch(headline, /BinPump/)
+  assert.ok(blocks[0].text.length < 7000, 'full-depth probe payload must stay bounded')
 })
 
 test('render reports an SRM/MRM Thermo probe as a mode, not as "? MS1 spectra"', () => {

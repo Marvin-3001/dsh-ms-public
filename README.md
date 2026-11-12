@@ -417,8 +417,9 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   （`Devices.xml` 只写仪器类别），所以此时 `ionization`/`analyzers` 不出现，只给一个标注为推断的
   `analyzerHint`（取自设备的 `Name`，如 `SingleQuadrupole`）。`.d` 的其余元数据不受影响。
 - **mzML 的机型识别要用本机 pymzML 的 obo 缓存**（判断 accession 是否属于机型子树）。缓存里
-  没有该版本时插件**不会联网下载**，只退回按名称匹配，并在**一个机型都没认出来**时记一条
-  warning。
+  没有该版本时插件**不会联网下载**，只退回按名称匹配。机型没读出来时会说明是哪一种：文件里
+  **没有** `instrumentConfiguration`（"文件没写这个元素"），还是元素在、但里面没有可识别的机型
+  参数（"读不出"）；整个 `acquisition` 读不到时同样按这两类分开说。
 - **`acquisition` 的展开程度由 `metadataDepth` 决定**：`summary`（默认）只报设备数与样品字段数，
   要设备清单/全部样品字段请传 `full`；两者都有上限，被截断时给出 `*Omitted` 计数。
 - **sidecar 被删除后不会"尽力复用"**：插件无法确认目标路径上的 mzML 属于谁，于是重新转换。

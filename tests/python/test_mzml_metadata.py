@@ -136,7 +136,8 @@ class MzmlMetadataTests(unittest.TestCase):
         end = body.index("</instrumentConfigurationList>") + len("</instrumentConfigurationList>")
         body = body[:start] + body[end:]
 
-        acquisition = self._read(body)["acquisition"]
+        result = self._read(body)
+        acquisition = result["acquisition"]
 
         # 缺的键不出现——null 会被读成"测出来是空"。
         self.assertNotIn("instrumentModel", acquisition)
@@ -144,6 +145,68 @@ class MzmlMetadataTests(unittest.TestCase):
         self.assertNotIn("analyzers", acquisition)
         # 其余字段照常读到。
         self.assertEqual(acquisition["acquiredAt"], "2026-01-01T00:00:00Z")
+        # 键不出现还不够：要说明是**文件没写 IC**，而不是"没读"。
+        self.assertTrue(
+            any("没有 instrumentConfiguration" in item and "文件没写" in item for item in result["warnings"]),
+            result["warnings"],
+        )
+
+    def test_an_instrument_configuration_without_a_model_says_so(self) -> None:
+        # IC 在、但里面没有一条是机型：键不出现是对的，但必须交代"读不出"的原因。
+        body = HEADER.replace(
+            '<referenceableParamGroupRef ref="G"/>',
+            '<cvParam accession="MS:1000000" name="some parameter" value=""/>',
+        )
+
+        with patch.object(mzml_metadata, "_model_accessions", return_value=(set(), None)):
+            result = self._read(body)
+
+        self.assertNotIn("instrumentModel", result["acquisition"])
+        self.assertTrue(
+            any(
+                "instrumentConfiguration 在文件里" in item
+                and "没有可识别的机型参数" in item
+                for item in result["warnings"]
+            ),
+            result["warnings"],
+        )
+
+    def test_a_missing_ontology_does_not_claim_the_file_is_empty(self) -> None:
+        # 本体缓存缺失时只能按名称匹配；这时**不能**同时说"文件里没写这些元素"。
+        body = HEADER.replace(
+            '<referenceableParamGroupRef ref="G"/>',
+            '<cvParam accession="MS:1003095" name="Model Y" value=""/>',
+        )
+
+        with patch.object(mzml_metadata, "_cached_obo", return_value=None):
+            result = self._read(body)
+
+        self.assertNotIn("instrumentModel", result["acquisition"])
+        joined = " | ".join(result["warnings"])
+        self.assertIn("本体", joined)
+        self.assertIn("按名称匹配没有命中", joined)
+        # 反面：这句话与"文件没写"互斥，不能同时出现。
+        self.assertNotIn("文件本身没写", joined)
+        self.assertNotIn("文件没写这些元素", joined)
+
+    def test_header_elements_that_are_all_unrecognised_are_not_called_absent(self) -> None:
+        # 元素都在、但一项都认不出来：这是"读不出"，不是"文件没写"。
+        body = (
+            '<?xml version="1.0"?><indexedmzML xmlns="http://psi.hupo.org/ms/mzml"><mzML version="1.1.0">'
+            "<fileDescription><fileContent>"
+            '<cvParam accession="MS:1000579" name="MS1 spectrum" value=""/>'
+            "</fileContent></fileDescription>"
+            '<softwareList count="1"><software/></softwareList>'
+            '<run id="r"/></mzML></indexedmzML>'
+        )
+
+        result = self._read(body)
+
+        self.assertEqual(result["acquisition"], {})
+        joined = " | ".join(result["warnings"])
+        self.assertIn("确实有", joined)
+        self.assertIn("不是文件没写", joined)
+        self.assertNotIn("文件本身没写", joined)
 
     def test_a_header_with_no_metadata_at_all_warns_that_it_is_the_file(self) -> None:
         body = (
@@ -154,7 +217,10 @@ class MzmlMetadataTests(unittest.TestCase):
         result = self._read(body)
 
         self.assertEqual(result["acquisition"], {})
-        self.assertTrue(any("文件头里没有可用的采集元数据" in item for item in result["warnings"]))
+        self.assertTrue(
+            any("文件本身没写" in item for item in result["warnings"]),
+            result["warnings"],
+        )
 
     def test_a_broken_document_is_reported_not_raised(self) -> None:
         result = self._read("<indexedmzML><mzML>")

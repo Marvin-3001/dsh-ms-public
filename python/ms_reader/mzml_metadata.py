@@ -318,6 +318,67 @@ def _software_name(entry: dict[str, Any]) -> dict[str, str] | None:
     return item
 
 
+#: 头里能说明"文件写了什么"的元素。空 ``acquisition`` 的提示必须按**实际存在哪些**来说，
+#: 否则会把"元素在、但一项都没认出来"说成"文件没写"（实测踩点：两者同时出现过）。
+_HEADER_PARTS: tuple[tuple[str, str], ...] = (
+    ("icOrder", "instrumentConfiguration"),
+    ("sourceFiles", "sourceFileList"),
+    ("software", "softwareList"),
+    ("samples", "sampleList"),
+    ("fileContent", "fileContent"),
+    ("processing", "dataProcessingList"),
+)
+
+
+def _present_header_parts(facts: dict[str, Any]) -> list[str]:
+    """头里实际出现了哪些能承载采集元数据的元素。"""
+
+    return [label for key, label in _HEADER_PARTS if facts.get(key)]
+
+
+def _model_missing_note(ontology_note: str | None) -> str:
+    """``instrumentConfiguration`` 在、但一个机型都没认出来时，说明是"读不出"。
+
+    ``ontology_note`` 非空时不能断言"不属于机型子树"——那时根本没做成本体判定，
+    只能报"按名称匹配没命中"，否则会与本体的提示互相矛盾。
+    """
+
+    if ontology_note:
+        return (
+            "机型没有读出来：instrumentConfiguration 在文件里，"
+            "但按名称匹配没有命中；" + ontology_note
+        )
+    return (
+        "机型没有读出来：instrumentConfiguration 在文件里，但其中没有可识别的机型参数"
+        "（既不属于 MS:1000494 子树，也没有名为 instrument model 的参数）。"
+    )
+
+
+def _no_instrument_configuration_note() -> str:
+    return (
+        "文件头里没有 instrumentConfiguration，所以机型/电离/分析器这些键不出现——"
+        "是文件没写这个元素，不是没读。"
+    )
+
+
+def _empty_acquisition_note(facts: dict[str, Any], ontology_note: str | None) -> str:
+    """``acquisition`` 为空时的唯一一条提示：区分"元素在但没认出来"与"文件没写"。"""
+
+    parts = _present_header_parts(facts)
+    if parts:
+        note = (
+            f"文件头里确实有 {'、'.join(parts)}，但没有一项能识别成可用的采集元数据；"
+            "这不是文件没写，是这些元素里没有可识别的字段。"
+        )
+        if ontology_note and facts.get("icOrder"):
+            note = note + " 机型那一项：" + ontology_note
+        return note
+    return (
+        "文件头里没有 instrumentConfiguration / sourceFileList / softwareList 这些元素，"
+        "所以采集元数据是文件本身没写，不是读取失败。"
+    )
+
+
 def read_mzml_metadata(path: str | Path) -> dict[str, object]:
     """读一个 mzML 的文件头，返回 ``{acquisition, warnings}``。
 
@@ -374,8 +435,6 @@ def read_mzml_metadata(path: str | Path) -> dict[str, object]:
         if len(models) > 1:
             acquisition["instrumentModels"] = models
         provenance["instrumentModel"] = "mzml:instrumentConfiguration"
-    elif ontology_note:
-        warnings.append(ontology_note)
 
     serials = [
         param["value"]
@@ -488,9 +547,12 @@ def read_mzml_metadata(path: str | Path) -> dict[str, object]:
         # 返回 `{}` 比返回一个只有 "source" 的空壳更能说明"什么都没读到"。
         acquisition = {"source": "mzml", **acquisition}
         acquisition["provenance"] = provenance
+        # 机型这一项要单独交代：把"文件写了 IC 但没认出来"与"文件根本没写 IC"分开。
+        if not models:
+            if facts["icOrder"]:
+                warnings.append(_model_missing_note(ontology_note))
+            else:
+                warnings.append(_no_instrument_configuration_note())
     else:
-        warnings.append(
-            "文件头里没有可用的采集元数据（没有 instrumentConfiguration / "
-            "sourceFileList / softwareList 等元素）；这是文件本身没写，不是读取失败。"
-        )
+        warnings.append(_empty_acquisition_note(facts, ontology_note))
     return {"acquisition": acquisition, "warnings": warnings}
