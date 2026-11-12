@@ -17,7 +17,7 @@
 
 | 工具 | 作用 |
 |---|---|
-| `ms_probe` | 不转换就读元数据，**所有输入都返回同一个 `acquisition` 块**（机型、序列号、电离、分析器、检测器、软件、样品、采集时间、`provenance`）。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态，外加 `Devices.xml` 的设备清单（序列号/固件/驱动，LC-MS 数据里还带 LC 模块）与 `sequence.xml` 的进样信息；电离/分析器由 `msaccess metadata` 补上。Thermo `.raw`：`msaccess run_summary` 的机型/序列号/采集时间/MS1 谱数/RT 范围/点数分位，加 `msaccess metadata` 的电离、分析器、样品名、软件、文件内容；**没有 MS1 谱且时间轴为 0–0 时报 `acquisitionMode`（SRM/MRM，无 MS1 记录）并指向色谱图路线**。mzML：**文件头元数据**（机型/序列号/电离/分析器/软件/样品/时间戳/源文件/数据加工）+ 谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。`metadataDepth=summary`（默认）只给常用字段与设备/源文件/样品字段的**计数**，`full` 才展开（仍有上限并报 `*Omitted`）；`levels=true` 另给 `spectrumCounts`（Thermo 要数秒，默认关）。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
+| `ms_probe` | 不转换就读元数据，**所有输入都返回同一个 `acquisition` 块**（机型、序列号、电离、分析器、检测器、软件、样品、采集时间、文件自报的 `fileContent`（centroid/profile、`msLevelsDeclared`）、`provenance`）。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态，外加 `Devices.xml` 的设备清单（序列号/固件/驱动，LC-MS 数据里还带 LC 模块）与 `sequence.xml` 的进样信息（`sequenceStatus` 显式给出 `absent`/`empty`/`parsed`/`unparsable`；进样体积与样品类型归一化成 `injectionVolumeUl`/`sampleType`，没有 `sequence.xml` 时退回 `sample_info.xml`）；电离/分析器由 `msaccess metadata` 补上。Thermo `.raw`：`msaccess run_summary` 的机型/序列号/采集时间/MS1 谱数/RT 范围/点数分位，加 `msaccess metadata` 的电离、分析器、样品名、软件、文件内容；**没有 MS1 谱且时间轴为 0–0 时报 `acquisitionMode`（SRM/MRM，无 MS1 记录）并指向色谱图路线**。mzML：**文件头元数据**（机型/序列号/电离/分析器/软件/样品/时间戳/源文件/数据加工）+ 谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。`metadataDepth=summary`（默认）只给常用字段与设备/源文件/样品字段的**计数**，`full` 才展开（仍有上限并报 `*Omitted`）；`levels=true` 另给 `spectrumCounts`（Thermo 要数秒，默认关）。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
 | `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；同时数出产物里**谱与色谱图各多少**（`verification.product`）：0/0 报错，只有色谱图的产物按"0 谱 + N 色谱图"如实回报。已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
@@ -422,6 +422,10 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   参数（"读不出"）；整个 `acquisition` 读不到时同样按这两类分开说。
 - **`acquisition` 的展开程度由 `metadataDepth` 决定**：`summary`（默认）只报设备数与样品字段数，
   要设备清单/全部样品字段请传 `full`；两者都有上限，被截断时给出 `*Omitted` 计数。
+- **`fileContent.msLevelsDeclared` 是文件自报的级数，不是逐谱统计**：它来自厂商写的
+  `MS1 spectrum` / `MSn spectrum`，其中 `MSn` 只表示"≥2 级"，所以记成 `2`；真实几级看转换后的
+  `msLevels` / `ms_scans`。`.d` 的 `measurementType` 为 `unknown` 时，`measurementTypeCode`
+  给出原始枚举值（`0` 是文件自己写的 Unknown，不等于"没读到"）。
 - **sidecar 被删除后不会"尽力复用"**：插件无法确认目标路径上的 mzML 属于谁，于是重新转换。
   这是刻意的取舍，见"输出目录"。
 - **失败转换留下的残留物不会被自动删除。** 插件只**报告**不**修复**：那份文件是本插件

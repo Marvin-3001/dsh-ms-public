@@ -302,7 +302,7 @@ def parse_metadata(text: str) -> dict[str, object]:
         if name
     ]
     if content_names:
-        flags: dict[str, bool] = {}
+        flags: dict[str, object] = {}
         lowered = [name.lower() for name in content_names]
         if any("centroid spectrum" in name for name in lowered):
             flags["centroid"] = True
@@ -310,6 +310,15 @@ def parse_metadata(text: str) -> dict[str, object]:
             flags["profile"] = True
         if any("total ion current chromatogram" in name for name in lowered):
             flags["hasTicChromatogram"] = True
+        # 文件自报的级数：`MS1 spectrum` 是 1，`MSn spectrum` 只说"≥2 级"、没说几级，
+        # 这里记成 2 并在文档里注明；具体级数由转换后的逐谱 msLevel 给出。
+        levels: list[int] = []
+        if any("ms1 spectrum" in name for name in lowered):
+            levels.append(1)
+        if any("msn spectrum" in name for name in lowered):
+            levels.append(2)
+        if levels:
+            flags["msLevelsDeclared"] = levels
         if flags:
             result["fileContent"] = flags
             provenance["fileContent"] = "msaccess:metadata"

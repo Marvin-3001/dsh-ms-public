@@ -106,7 +106,10 @@ class MzmlMetadataTests(unittest.TestCase):
             [{"name": "ProteoWizard software", "version": "1.0"}],
         )
         self.assertEqual(acquisition["acquiredAt"], "2026-01-01T00:00:00Z")
-        self.assertEqual(acquisition["fileContent"], {"centroid": True})
+        self.assertEqual(
+            acquisition["fileContent"],
+            {"centroid": True, "msLevelsDeclared": [1]},
+        )
         # 两个 sourceFile 都要在；"源文件"取 run 声明的那一个，而不是列表第一个以外的猜。
         self.assertEqual(len(acquisition["sourceFiles"]), 2)
         self.assertEqual(acquisition["defaultSourceFile"], "sample.raw")
@@ -126,6 +129,19 @@ class MzmlMetadataTests(unittest.TestCase):
         acquisition = self._read(body)["acquisition"]
 
         self.assertEqual(acquisition["ionization"], ["microelectrospray"])
+
+    def test_file_content_declares_the_ms_levels_it_mentions(self) -> None:
+        # 文件自报的级数：`MSn spectrum` 只说"≥2 级"，记成 2。这条让"有没有 MS2"
+        # 在转换之前就能回答；具体几级仍以逐谱 `msLevels` 为准。
+        body = HEADER.replace(
+            '<cvParam accession="MS:1000127" name="centroid spectrum" value=""/>',
+            '<cvParam accession="MS:1000580" name="MSn spectrum" value=""/>'
+            '<cvParam accession="MS:1000127" name="centroid spectrum" value=""/>',
+        )
+
+        acquisition = self._read(body)["acquisition"]
+
+        self.assertEqual(acquisition["fileContent"]["msLevelsDeclared"], [1, 2])
 
     def test_a_header_without_instrument_configuration_reports_what_is_there(self) -> None:
         body = HEADER.replace(
@@ -194,7 +210,7 @@ class MzmlMetadataTests(unittest.TestCase):
         body = (
             '<?xml version="1.0"?><indexedmzML xmlns="http://psi.hupo.org/ms/mzml"><mzML version="1.1.0">'
             "<fileDescription><fileContent>"
-            '<cvParam accession="MS:1000579" name="MS1 spectrum" value=""/>'
+            '<cvParam accession="MS:1000000" name="some other content" value=""/>'
             "</fileContent></fileDescription>"
             '<softwareList count="1"><software/></softwareList>'
             '<run id="r"/></mzML></indexedmzML>'

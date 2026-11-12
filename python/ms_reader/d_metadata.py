@@ -45,6 +45,11 @@ _INTERESTING_SAMPLE_FIELDS = (
 )
 
 
+#: ``sample_info.xml`` 里"进样体积"的几种真实写法。真实文件写的是 ``Inj Vol (µl)``
+#: （带微符号），而部分版本/区域写成 ``Inj Vol (ul)``；同一个量不能因为拼写漏掉。
+_INJECTION_VOLUME_FIELDS = ("Inj Vol (µl)", "Inj Vol (ul)", "Injection Volume")
+
+
 def _text(element: ET.Element | None) -> str | None:
     """取元素的文本并去掉首尾空白；空文本按缺失处理。"""
 
@@ -74,6 +79,21 @@ def _int_or_none(value: str | None) -> int | None:
         return int(float(value))
     except ValueError:
         return None
+
+
+def _number_or_text(value: str) -> float | str:
+    """能转成数字就给数字（归一化键要能直接被计算/比较），否则原样保留。"""
+
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+def _basename(value: str) -> str:
+    """取文件名，``\\`` 与 ``/`` 都当分隔符（路径可能来自另一台机器）。"""
+
+    return value.replace("\\", "/").rsplit("/", 1)[-1]
 
 
 def _parse_xml(path: Path) -> ET.Element | None:
@@ -144,6 +164,9 @@ def _read_contents(acq_data: Path) -> dict[str, object]:
         "runDurationS": _float_or_none(_text(duration_element)),
         "hasTotalRunDuration": duration_element is not None,
         "measurementType": _MEASUREMENT_TYPE.get(measurement_code, "unknown"),
+        # 原始枚举值单独留着：`unknown` 既可能是"文件写了 0（Unknown）"，也可能是
+        # "没有这个元素"，只有 code 能分开。
+        "measurementTypeCode": measurement_code,
         "separationTechnique": _SEPARATION_TECHNIQUE.get(separation_code, "unknown"),
         "lockedMode": bool(locked_code),
         "medicalDevice": bool(medical_code),
@@ -208,15 +231,24 @@ def _read_devices(acq_data: Path) -> list[dict[str, object]]:
     return devices
 
 
-def _read_sequence(acq_data: Path) -> dict[str, object]:
-    """读取 ``sequence.xml`` 里与本次进样有关的一行。"""
+def _read_sequence(acq_data: Path) -> tuple[dict[str, object], str]:
+    """读取 ``sequence.xml``，并给出**序列状态**。
 
-    root = _parse_xml(acq_data / "sequence.xml")
-    if root is None:
-        return {}
+    状态必须显式给出：文件缺失与"解析出空字典"在调用方看来都是 ``{}``，
+    而前者是正常缺失、后者说明文件在但读不出内容——两者不能混成一句"没有"。
+    返回的状态是 ``absent`` / ``empty`` / ``parsed`` / ``unparsable``。
+    """
+
+    path = acq_data / "sequence.xml"
+    if not path.is_file():
+        return {}, "absent"
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return {}, "unparsable"
     element = root.find(".//Sequence")
     if element is None:
-        return {}
+        return {}, "empty"
 
     result: dict[str, object] = {}
     for key, tag in (
@@ -231,7 +263,7 @@ def _read_sequence(acq_data: Path) -> dict[str, object]:
         value = _text(element.find(tag))
         if value is not None:
             result[key] = value
-    return result
+    return result, ("parsed" if result else "empty")
 
 
 def _directory_size_mb(path: Path) -> float:
@@ -318,6 +350,43 @@ def _build_acquisition(
         sample["injectionVolume"] = sequence["injectionVolume"]
     if sequence.get("sampleType"):
         sample["sampleType"] = sequence["sampleType"]
+
+    # -- 归一化键：供应商标的字段名随语言/版本变，这里固定成英文键 + 单位 ----------
+    injection: float | str | None = None
+    injection_source = "sequence.xml"
+    if sequence.get("injectionVolume"):
+        injection = _number_or_text(str(sequence["injectionVolume"]))
+    else:
+        for field in _INJECTION_VOLUME_FIELDS:
+            if sample_fields.get(field):
+                injection = _number_or_text(sample_fields[field])
+                injection_source = "sample_info.xml"
+                break
+    if injection is not None:
+        sample["injectionVolumeUl"] = injection
+        provenance["sample.injectionVolumeUl"] = injection_source
+
+    dilution = sequence.get("dilution") or sample_fields.get("Dilution")
+    if dilution:
+        sample["dilution"] = _number_or_text(str(dilution))
+        provenance["sample.dilution"] = (
+            "sequence.xml" if sequence.get("dilution") else "sample_info.xml"
+        )
+
+    sample_type = sequence.get("sampleType") or sample_fields.get("Sample Type")
+    if sample_type:
+        sample["sampleType"] = sample_type
+        provenance["sample.sampleType"] = (
+            "sequence.xml" if sequence.get("sampleType") else "sample_info.xml"
+        )
+
+    # 方法名与数据文件名只留**文件名**：完整路径属于内部信息，要留也由调用方显式要。
+    if sample_fields.get("Method"):
+        sample["methodName"] = _basename(sample_fields["Method"])
+        provenance["sample.methodName"] = "sample_info.xml"
+    if sample_fields.get("Data File"):
+        sample["dataFileName"] = _basename(sample_fields["Data File"])
+        provenance["sample.dataFileName"] = "sample_info.xml"
     if sample:
         acquisition["sample"] = sample
         provenance["sample"] = sample_source
@@ -357,12 +426,29 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
     contents = _read_contents(acq_data)
     sample_fields = _read_sample_fields(acq_data)
     devices = _read_devices(acq_data)
-    sequence = _read_sequence(acq_data)
+    sequence, sequence_status = _read_sequence(acq_data)
 
     if not segments:
         warnings.append("MSTS.xml 缺失或不可解析，无法从文件本身获得扫描数。")
     if not contents:
         warnings.append("Contents.xml 缺失或不可解析，采集状态未知。")
+    if sequence_status == "unparsable":
+        warnings.append(
+            "sequence.xml 存在但无法解析：进样体积/样品类型只能退回 sample_info.xml。"
+        )
+    elif sequence_status == "empty":
+        warnings.append(
+            "sequence.xml 里没有可用的 Sequence 记录：进样上下文退回 sample_info.xml。"
+        )
+    if contents and contents.get("measurementType") == "unknown":
+        # `unknown` 有两种来源，必须分开说：文件自己写的 0，还是根本没有这个元素。
+        if contents.get("measurementTypeCode") == 0:
+            warnings.append(
+                "Contents.xml 的 MeasurementType 写的是 0：按 Agilent 的枚举这就是 "
+                "Unknown，是文件自报的，不是没读到。"
+            )
+        elif contents.get("measurementTypeCode") is None:
+            warnings.append("Contents.xml 里没有 MeasurementType 元素，采集类型未知。")
     if contents and not contents.get("hasTotalRunDuration"):
         # v3 文件没有这个元素。**不拿 RT 跨度顶替**：那是扫描覆盖范围，不是采集时长。
         warnings.append(
@@ -422,6 +508,7 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
         "softwareVersion": contents.get("softwareVersion"),
         "acquiredTime": contents.get("acquiredTime"),
         "measurementType": contents.get("measurementType"),
+        "measurementTypeCode": contents.get("measurementTypeCode"),
         "separationTechnique": contents.get("separationTechnique"),
         "lockedMode": contents.get("lockedMode"),
         "medicalDevice": contents.get("medicalDevice"),
@@ -431,6 +518,8 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
         # 设备清单只放在 ``acquisition`` 里：``ms_probe`` 的 ``metadataDepth=summary``
         # 会把 ``acquisition.devices`` 换成计数，顶层再留一份完整清单会让"摘要"名不副实。
         "sequence": sequence,
+        # 显式状态：`{}` 本身分不清"没有这个文件"与"文件在但读不出"。
+        "sequenceStatus": sequence_status,
         "acquisition": _build_acquisition(
             contents=contents,
             devices=devices,

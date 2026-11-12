@@ -502,13 +502,22 @@ def read_mzml_metadata(path: str | Path) -> dict[str, object]:
 
     content_names = [param["name"].lower() for param in facts["fileContent"]]
     if content_names:
-        content: dict[str, bool] = {}
+        content: dict[str, object] = {}
         if any(_CENTROID in name for name in content_names):
             content["centroid"] = True
         if any(_PROFILE in name for name in content_names):
             content["profile"] = True
         if any(_TIC_CHROMATOGRAM in name for name in content_names):
             content["hasTicChromatogram"] = True
+        # 文件自报的级数：`MS1 spectrum` 是 1；`MSn spectrum` 只说"≥2 级"、没说几级，
+        # 记成 2 并在文档里注明；逐谱的真实级数由 `msLevels` 给出。
+        levels: list[int] = []
+        if any("ms1 spectrum" in name for name in content_names):
+            levels.append(1)
+        if any("msn spectrum" in name for name in content_names):
+            levels.append(2)
+        if levels:
+            content["msLevelsDeclared"] = levels
         if content:
             acquisition["fileContent"] = content
             provenance["fileContent"] = "mzml:fileContent"

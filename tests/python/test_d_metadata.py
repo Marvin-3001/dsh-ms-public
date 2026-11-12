@@ -258,10 +258,119 @@ class DMetadataTests(unittest.TestCase):
         d_dir = make_fake_d(self.root)
         (d_dir / "AcqData" / "sequence.xml").write_text(_SEQUENCE, encoding="utf-8")
 
-        sample = read_d_metadata(d_dir)["acquisition"]["sample"]
+        metadata = read_d_metadata(d_dir)
+        sample = metadata["acquisition"]["sample"]
 
         self.assertEqual(sample["injectionVolume"], "2")
         self.assertEqual(sample["sampleType"], "Sample")
+
+    def test_sequence_status_is_explicit_when_the_file_is_absent(self) -> None:
+        # `{}` 分不清"没有这个文件"与"文件在但读不出"；状态必须能答。
+        metadata = read_d_metadata(make_fake_d(self.root))
+
+        self.assertEqual(metadata["sequenceStatus"], "absent")
+        self.assertFalse(any("sequence.xml" in item for item in metadata["warnings"]))
+
+    def test_sequence_status_is_parsed_and_feeds_the_normalized_volume(self) -> None:
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "sequence.xml").write_text(_SEQUENCE, encoding="utf-8")
+
+        acquisition = read_d_metadata(d_dir)["acquisition"]
+
+        self.assertEqual(acquisition["sample"]["injectionVolumeUl"], 2.0)
+        self.assertEqual(
+            acquisition["provenance"]["sample.injectionVolumeUl"], "sequence.xml"
+        )
+
+    def test_a_corrupt_sequence_file_is_reported_as_unparsable(self) -> None:
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "sequence.xml").write_text(
+            "<SequenceTableDataSet><Sequence>", encoding="utf-8"
+        )
+
+        metadata = read_d_metadata(d_dir)
+
+        self.assertEqual(metadata["sequenceStatus"], "unparsable")
+        self.assertTrue(
+            any("sequence.xml" in item and "无法解析" in item for item in metadata["warnings"]),
+            metadata["warnings"],
+        )
+
+    def test_a_sequence_file_without_a_record_is_reported_as_empty(self) -> None:
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "sequence.xml").write_text(
+            "<SequenceTableDataSet/>", encoding="utf-8"
+        )
+
+        metadata = read_d_metadata(d_dir)
+
+        self.assertEqual(metadata["sequenceStatus"], "empty")
+        self.assertTrue(
+            any("没有可用的 Sequence" in item for item in metadata["warnings"]),
+            metadata["warnings"],
+        )
+
+    def test_injection_volume_falls_back_to_sample_info(self) -> None:
+        # 没有 sequence.xml 时，值其实在 sample_info 的 `Inj Vol (µl)` 里——不能静默消失。
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "sample_info.xml").write_text(
+            _REAL_SAMPLE_INFO.replace("Inj Vol (ul)", "Inj Vol (µl)"), encoding="utf-8"
+        )
+
+        acquisition = read_d_metadata(d_dir)["acquisition"]
+
+        self.assertNotIn("injectionVolume", acquisition["sample"])
+        self.assertEqual(acquisition["sample"]["injectionVolumeUl"], 2.0)
+        self.assertEqual(
+            acquisition["provenance"]["sample.injectionVolumeUl"], "sample_info.xml"
+        )
+
+    def test_sample_info_supplies_the_normalized_names_and_dilution(self) -> None:
+        d_dir = make_fake_d(self.root)
+        body = """<?xml version="1.0"?>
+<SampleInfo>
+  <Field><Name>Sample Name</Name><Value>sample</Value></Field>
+  <Field><Name>Method</Name><Value>D:\\data\\methods\\method.m</Value></Field>
+  <Field><Name>Data File</Name><Value>C:\\data\\run1\\sample.d</Value></Field>
+  <Field><Name>Dilution</Name><Value>10</Value></Field>
+  <Field><Name>Sample Type</Name><Value>Sample</Value></Field>
+</SampleInfo>
+"""
+        (d_dir / "AcqData" / "sample_info.xml").write_text(body, encoding="utf-8")
+
+        acquisition = read_d_metadata(d_dir)["acquisition"]
+        sample = acquisition["sample"]
+
+        # 只留文件名：完整路径属于内部信息，不能顺手塞进归一化键。
+        self.assertEqual(sample["methodName"], "method.m")
+        self.assertEqual(sample["dataFileName"], "sample.d")
+        self.assertEqual(sample["dilution"], 10.0)
+        self.assertEqual(sample["sampleType"], "Sample")
+        self.assertEqual(acquisition["provenance"]["sample.methodName"], "sample_info.xml")
+
+    def test_an_unknown_measurement_type_says_the_file_wrote_it(self) -> None:
+        # `MeasurementType=0` 按 Agilent 的枚举就是 Unknown——是文件自报，不是没读到。
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "Contents.xml").write_text(
+            _CONTENTS_V3.replace("<MeasurementType>2</MeasurementType>", "<MeasurementType>0</MeasurementType>"),
+            encoding="utf-8",
+        )
+
+        metadata = read_d_metadata(d_dir)
+
+        self.assertEqual(metadata["measurementType"], "unknown")
+        self.assertEqual(metadata["measurementTypeCode"], 0)
+        self.assertTrue(
+            any("文件自报" in item for item in metadata["warnings"]),
+            metadata["warnings"],
+        )
+
+    def test_a_known_measurement_type_is_not_warned_about(self) -> None:
+        metadata = read_d_metadata(make_fake_d(self.root))
+
+        self.assertEqual(metadata["measurementType"], "chromatographic")
+        self.assertEqual(metadata["measurementTypeCode"], 2)
+        self.assertFalse(any("MeasurementType" in item for item in metadata["warnings"]))
 
 
 if __name__ == "__main__":

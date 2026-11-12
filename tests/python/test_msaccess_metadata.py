@@ -88,10 +88,22 @@ class MetadataParseTests(unittest.TestCase):
                 {"name": "ProteoWizard software", "version": "3.0"},
             ],
         )
-        # 只有 "MS1 spectrum" 时没有任何形态标志：整键不出现（而不是给两个 false）。
-        self.assertNotIn("fileContent", parsed)
+        # 只有 "MS1 spectrum" 时没有 centroid/profile 形态标志；但"文件自报的级数"
+        # 是事实，要留下来——它让"有没有 MS2"在转换之前就能回答。
+        self.assertEqual(parsed["fileContent"], {"msLevelsDeclared": [1]})
         self.assertEqual(parsed["sourceFiles"][0]["name"], "sample.raw")
         self.assertEqual(parsed["provenance"]["ionization"], "msaccess:metadata")
+
+    def test_file_content_keeps_the_declared_ms_levels(self) -> None:
+        parsed = parse_metadata(
+            METADATA.replace(
+                "    cvParam: MS1 spectrum",
+                "    cvParam: MS1 spectrum\n    cvParam: MSn spectrum",
+            )
+        )
+
+        # `MSn` 只说"≥2 级"，记成 2；具体几级由转换后的逐谱 msLevel 给出。
+        self.assertEqual(parsed["fileContent"]["msLevelsDeclared"], [1, 2])
 
     def test_the_inlet_is_not_an_ionization_family(self) -> None:
         parsed = parse_metadata(METADATA)
