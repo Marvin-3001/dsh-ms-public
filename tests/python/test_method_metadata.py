@@ -167,6 +167,10 @@ class MethodMetadataTests(unittest.TestCase):
 
         self.assertNotEqual(second["provenance"]["ALS_1.xml"]["sha256"], before)
         self.assertEqual(second["lc"]["autosampler"]["washTime"], 4.0)
+        # 只留身份需要的两项：mtime 不是方法的修改时间（那个在方法报告里），白占预算。
+        self.assertEqual(
+            set(second["provenance"]["ALS_1.xml"]), {"sizeBytes", "sha256"}
+        )
 
     def test_timetable_steps_that_are_not_composition_are_counted_not_listed(self) -> None:
         # 只改流速的台阶不是梯度点：不塞进 timetable，但也不静默丢掉。

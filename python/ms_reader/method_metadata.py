@@ -27,7 +27,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
 import re
@@ -77,22 +76,19 @@ def _enum(value: str | None) -> str | None:
 
 
 def _file_fingerprint(path: Path) -> dict[str, object]:
-    """方法文件的身份：大小、修改时间、sha256。
+    """方法文件的身份：大小与 sha256。
 
     方法文件不在 mzML/msaccess 的 ``sourceFiles`` 里，所以"方法就是这一份"只能由
-    插件自己算哈希来证明。
+    插件自己算哈希来证明。**不记 mtime**：文件的修改时间不等于方法的修改时间
+    （后者在方法报告里，由 S3 读），而每个文件一行 mtime 会白占回传预算。
     """
 
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
-    stat = path.stat()
     return {
-        "sizeBytes": stat.st_size,
-        "mtime": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
-        .astimezone()
-        .isoformat(timespec="seconds"),
+        "sizeBytes": path.stat().st_size,
         "sha256": digest.hexdigest(),
     }
 
@@ -369,7 +365,7 @@ def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
 
     :returns: ``(method, warnings)``。``method`` 至少带 ``status``；能读到时另有
         ``directory``、``lc``（``pump`` / ``column`` / ``autosampler``，缺的不出现）
-        与 ``provenance``（每个方法文件的 size/mtime/sha256）。
+        与 ``provenance``（每个方法文件的 sizeBytes/sha256）。
     :raises: 不抛——方法读不到只是元数据不完整，不该让整次调查失败。
     """
 

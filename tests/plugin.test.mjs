@@ -494,6 +494,29 @@ test('a payload that overflows only because of indentation is sent compact', () 
   assert.ok(text.length < 7000, `compact rendering must stay bounded, got ${text.length}`)
 })
 
+test('an oversized payload is bounded by dropping whole keys, and stays valid JSON', () => {
+  // 切字符串会产出非法 JSON：模型既解析不了、也看不出少了什么。丢整键则两件事都能做。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_chromatogram')
+  const base = fixture('chromatogram_list')
+  const entries = Array.from({ length: 40 }, (_, index) => ({
+    ...base.entries[1],
+    index,
+    id: `SRM SIC 100,${index}`,
+  }))
+  const blocks = tool.output.render({ source: 'x.mzML' }, { ...base, entries, entriesOmitted: 7 })
+  const text = blocks[0].text
+  const marker = '\n... truncated'
+
+  assert.ok(text.includes(marker), 'the truncation must be declared')
+  const body = text.slice(text.indexOf('\n') + 1, text.indexOf(marker))
+  const parsed = JSON.parse(body) // 非法 JSON 会在这里抛
+  assert.equal(parsed.entries, undefined)
+  // 其余键原样保留：被丢的只有那一个，且要点名。
+  assert.equal(parsed.entriesOmitted, 7)
+  assert.match(text, /omitted 1 key\(s\): entries/)
+})
+
 test('render summarizes a spectrum and points at the CSV', () => {
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_spectrum')

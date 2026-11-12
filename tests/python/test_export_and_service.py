@@ -33,7 +33,7 @@ from ms_reader.proteowizard import (
     STATUS_NOT_FOUND,
     MSConvertLocation,
 )
-from ms_reader.service import MsService
+from ms_reader.service import MsService, _finish_acquisition
 
 
 def read_csv(path: str) -> tuple[list[str], list[list[str]]]:
@@ -493,6 +493,40 @@ class ProbeTests(unittest.TestCase):
         # full：整块方法参数与每个方法文件的哈希都在。
         self.assertEqual(full["method"]["lc"]["pump"]["flowMlPerMin"], 0.4)
         self.assertIn("BinPump_1.xml", full["method"]["provenance"])
+
+    def test_identical_source_file_locations_collapse_to_one_key(self) -> None:
+        # 真实 .d 的 8 条 sourceFile 全指向同一个 AcqData/：逐条抄一遍既占预算、
+        # 又把本机绝对路径重复八次。
+        result = {
+            "acquisition": {
+                "sourceFiles": [
+                    {"id": "A", "name": "Contents.xml", "location": "file:///C:/data/AcqData"},
+                    {"id": "B", "name": "MSScan.bin", "location": "file:///C:/data/AcqData"},
+                ]
+            }
+        }
+
+        acquisition = _finish_acquisition(result, "full")["acquisition"]
+
+        self.assertEqual(acquisition["sourceFilesLocation"], "file:///C:/data/AcqData")
+        self.assertNotIn("location", acquisition["sourceFiles"][0])
+        self.assertEqual(acquisition["sourceFiles"][1]["name"], "MSScan.bin")
+
+    def test_differing_source_file_locations_are_not_collapsed(self) -> None:
+        # 位置不一致说明它们真的在不同目录：合并会丢掉"哪个文件在哪"。
+        result = {
+            "acquisition": {
+                "sourceFiles": [
+                    {"name": "a", "location": "file:///A"},
+                    {"name": "b", "location": "file:///B"},
+                ]
+            }
+        }
+
+        acquisition = _finish_acquisition(result, "full")["acquisition"]
+
+        self.assertNotIn("sourceFilesLocation", acquisition)
+        self.assertEqual(acquisition["sourceFiles"][1]["location"], "file:///B")
 
     def test_probe_levels_on_mzml_reports_per_level_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

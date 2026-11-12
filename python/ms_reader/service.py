@@ -91,6 +91,34 @@ def _bounded(items: list[object], limit: int) -> tuple[list[object], int]:
     return list(items[:limit]), len(items) - limit
 
 
+def _collapse_locations(
+    source_files: list[object], acquisition: dict[str, object]
+) -> list[object]:
+    """把"每条 sourceFile 都重复同一个 location"提成一条 ``sourceFilesLocation``。
+
+    真实 ``.d`` 的 8 条 sourceFile 全指向同一个 ``AcqData/``：逐条抄一遍既占回传预算，
+    又把本机绝对路径重复八次。位置**不一致时不合并**——那说明它们真的在不同目录，
+    合并会丢掉"哪个文件在哪"这条信息。
+    """
+
+    locations = {
+        item["location"]
+        for item in source_files
+        if isinstance(item, dict)
+        and isinstance(item.get("location"), str)
+        and item["location"]
+    }
+    if len(locations) != 1:
+        return source_files
+    acquisition["sourceFilesLocation"] = locations.pop()
+    return [
+        {key: value for key, value in item.items() if key != "location"}
+        if isinstance(item, dict)
+        else item
+        for item in source_files
+    ]
+
+
 def _merge_fields(base: dict[str, object], extra: dict[str, object]) -> dict[str, object]:
     """把 ``extra`` 的字段并进 ``base``；**``base`` 已有的键不覆盖**。
 
@@ -207,7 +235,7 @@ def _finish_acquisition(
         source_files = acquisition.get("sourceFiles")
         if isinstance(source_files, list):
             kept, omitted = _bounded(source_files, MAX_SOURCE_FILES)
-            acquisition["sourceFiles"] = kept
+            acquisition["sourceFiles"] = _collapse_locations(kept, acquisition)
             if omitted:
                 acquisition["sourceFilesOmitted"] = omitted
         software = acquisition.get("software")
