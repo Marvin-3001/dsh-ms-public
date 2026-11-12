@@ -17,7 +17,7 @@
 
 | 工具 | 作用 |
 |---|---|
-| `ms_probe` | 不转换就读元数据，**所有输入都返回同一个 `acquisition` 块**（机型、序列号、电离、分析器、检测器、软件、样品、采集时间、文件自报的 `fileContent`（centroid/profile、`msLevelsDeclared`）、`provenance`）。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态，外加 `Devices.xml` 的设备清单（序列号/固件/驱动，LC-MS 数据里还带 LC 模块）与 `sequence.xml` 的进样信息（`sequenceStatus` 显式给出 `absent`/`empty`/`parsed`/`unparsable`；进样体积与样品类型归一化成 `injectionVolumeUl`/`sampleType`，没有 `sequence.xml` 时退回 `sample_info.xml`）；电离/分析器由 `msaccess metadata` 补上。Thermo `.raw`：`msaccess run_summary` 的机型/序列号/采集时间/MS1 谱数/RT 范围/点数分位，加 `msaccess metadata` 的电离、分析器、样品名、软件、文件内容；**没有 MS1 谱且时间轴为 0–0 时报 `acquisitionMode`（SRM/MRM，无 MS1 记录）并指向色谱图路线**。mzML：**文件头元数据**（机型/序列号/电离/分析器/软件/样品/时间戳/源文件/数据加工）+ 谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。`metadataDepth=summary`（默认）只给常用字段与设备/源文件/样品字段的**计数**，`full` 才展开（仍有上限并报 `*Omitted`）；`levels=true` 另给 `spectrumCounts`（Thermo 要数秒，默认关）。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
+| `ms_probe` | 不转换就读元数据，**所有输入都返回同一个 `acquisition` 块**（机型、序列号、电离、分析器、检测器、软件、样品、采集时间、文件自报的 `fileContent`（centroid/profile、`msLevelsDeclared`）、`provenance`）。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态，外加 `Devices.xml` 的设备清单（序列号/固件/驱动，LC-MS 数据里还带 LC 模块）与 `sequence.xml` 的进样信息（`sequenceStatus` 显式给出 `absent`/`empty`/`parsed`/`unparsable`；进样体积与样品类型归一化成 `injectionVolumeUl`/`sampleType`，没有 `sequence.xml` 时退回 `sample_info.xml`），**外加 `method` 块**（LC 泵/柱温/进样器、方法报告里的 MS 参数与方法身份，见「已知限制」）；电离/分析器由 `msaccess metadata` 补上。Thermo `.raw`：`msaccess run_summary` 的机型/序列号/采集时间/MS1 谱数/RT 范围/点数分位，加 `msaccess metadata` 的电离、分析器、样品名、软件、文件内容；**没有 MS1 谱且时间轴为 0–0 时报 `acquisitionMode`（SRM/MRM，无 MS1 记录）并指向色谱图路线**。mzML：**文件头元数据**（机型/序列号/电离/分析器/软件/样品/时间戳/源文件/数据加工）+ 谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。`metadataDepth=summary`（默认）只给常用字段与设备/源文件/样品字段的**计数**，`full` 才展开（仍有上限并报 `*Omitted`）；`levels=true` 另给 `spectrumCounts`（Thermo 要数秒，默认关）。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
 | `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；同时数出产物里**谱与色谱图各多少**（`verification.product`）：0/0 报错，只有色谱图的产物按"0 谱 + N 色谱图"如实回报。已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
@@ -429,6 +429,13 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   给 `gradientStatus="absent"`，不写成"梯度为空"。
 - **`metadataDepth=summary` 只给 `method.summary`**（流速、梯度首末、柱温、进样体积、文件数），
   完整梯度表与文件哈希要 `full`。
+- **方法报告（`AcqData/AcqMethod.xml`）单独记**：`method.ms`（实验类型、电离方式、质心阈值、
+  源参数、`experiments[]`）与 `method.identity`（方法名/版本/预计时长/创建与修改时间），
+  `method.msStatus` 用同一套五态说明这一半读没读到。**`experiments[]` 是按"模式 × 时间段 ×
+  扫描段"给的**：AutoMS2 的 MS 与 MS/MS 范围、固定碰撞能、母离子选择都在各自的段里，
+  不会被压成一句 `collisionEnergy: 0`；文件里没有碰撞能那一行时就不给这个键。
+- **方法报告里的完整 `MethodPath` 不回传**：`sample.Method` 里已经有一份完整路径，
+  再抄一次只是重复内部路径；`method.identity.name` 只给文件名。
 - **方法文件的身份由插件自己算**：`method.provenance` 给每个文件的尺寸与 sha256——
   它们不出现在 mzML 或 `msaccess` 的 `sourceFiles` 里，所以"方法就是这一份"只能由这里证明。
   不记文件 mtime：那是文件的修改时间，不是方法的（方法的创建/修改时间在方法报告里）。

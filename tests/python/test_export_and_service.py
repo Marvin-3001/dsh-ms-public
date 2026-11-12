@@ -489,7 +489,9 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(
             summary["method"]["summary"]["gradientInitial"], {"A": 85.0, "B": 15.0}
         )
-        self.assertEqual(summary["method"]["files"], 3)
+        # 三个模块 XML + AcqMethod.xml。
+        self.assertEqual(summary["method"]["files"], 4)
+        self.assertEqual(summary["method"]["msStatus"], "parsed")
         # full：整块方法参数与每个方法文件的哈希都在。
         self.assertEqual(full["method"]["lc"]["pump"]["flowMlPerMin"], 0.4)
         self.assertIn("BinPump_1.xml", full["method"]["provenance"])

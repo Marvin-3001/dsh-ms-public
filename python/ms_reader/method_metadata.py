@@ -360,29 +360,23 @@ def _parse_autosampler(path: Path) -> dict[str, object]:
     return sampler
 
 
-def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
-    """读一个 ``.d`` 的方法参数。
+def _read_lc(acq: Path, warnings: list[str]) -> dict[str, object]:
+    """读 LC 那三个模块 XML；``status`` 只描述这一半（MS 那半另给 ``msStatus``）。"""
 
-    :returns: ``(method, warnings)``。``method`` 至少带 ``status``；能读到时另有
-        ``directory``、``lc``（``pump`` / ``column`` / ``autosampler``，缺的不出现）
-        与 ``provenance``（每个方法文件的 sizeBytes/sha256）。
-    :raises: 不抛——方法读不到只是元数据不完整，不该让整次调查失败。
-    """
-
-    acq = Path(acq_data)
-    warnings: list[str] = []
     directory = _method_directory(acq)
     if directory is None:
-        return {"status": "missing"}, [
+        warnings.append(
             "AcqData 下没有方法目录（没有以方法名命名的子目录），方法参数读不到。"
-        ]
+        )
+        return {"status": "missing"}
 
     files, matched = _module_files(directory)
     if not files:
-        return {"status": "unsupported", "directory": directory.name}, [
+        warnings.append(
             f"方法目录 {directory.name!r} 里没有 BinPump/TCC/ALS 这类模块 XML，"
             "方法参数读不到（这一代或这一类方法文件不是这套）。"
-        ]
+        )
+        return {"status": "unsupported", "directory": directory.name}
 
     for family, paths in matched.items():
         if len(paths) > 1:
@@ -411,10 +405,8 @@ def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
         parsed += 1
 
     if parsed == 0:
-        return {
-            "status": "unparsed",
-            "directory": directory.name,
-        }, warnings + ["方法目录里的模块 XML 一个都没解析出来，方法参数读不到。"]
+        warnings.append("方法目录里的模块 XML 一个都没解析出来，方法参数读不到。")
+        return {"status": "unparsed", "directory": directory.name}
 
     missing = [family for family, _ in _MODULE_PATTERNS if family not in files]
     if missing:
@@ -423,10 +415,8 @@ def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
             + "、".join(missing)
             + "），方法参数只覆盖已解析的部分。"
         )
-    status = "parsed" if not missing and not unreadable else "partial"
-
-    method: dict[str, object] = {
-        "status": status,
+    return {
+        "status": "parsed" if not missing and not unreadable else "partial",
         "directory": directory.name,
         "lc": lc,
         "provenance": {
@@ -435,4 +425,372 @@ def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
             for path in paths
         },
     }
+
+
+# -- AcqMethod.xml：MS 参数与方法身份 ---------------------------------------
+
+#: ``MethodReport`` 里的字段 → 归一化键。**不取 ``MethodPath``**：
+#: 完整路径已经在 ``sample.Method`` 里有一份，再抄一次只是重复内部路径。
+_IDENTITY_FIELDS: tuple[tuple[str, str], ...] = (
+    ("Version", "version"),
+    ("MethodName", "name"),
+    ("EstRunTime", "estimatedRunTimeMin"),
+    ("Operator", "operator"),
+    ("CreatedBy", "createdBy"),
+    ("LastModifiedBy", "lastModifiedBy"),
+    ("CreationDate", "createdAt"),
+    ("LastModificationDate", "lastModifiedAt"),
+)
+
+#: 源参数的名字（``Parameter/Id`` 那一列里的原文）→ 归一化键 + 单位已进键名。
+_SOURCE_FIELDS: dict[str, str] = {
+    "Gas Temp (°C)": "gasTempC",
+    "Gas Flow (l/min)": "gasFlowLPerMin",
+    "Nebulizer (psig)": "nebulizerPsig",
+    "SheathGasTemp": "sheathGasTempC",
+    "SheathGasFlow": "sheathGasFlowLPerMin",
+    "VCap": "vcapV",
+    "Nozzle Voltage (V)": "nozzleV",
+    "Fragmentor": "fragmentorV",
+    "Skimmer1": "skimmer1V",
+    "OctopoleRFPeak": "octopoleRfPeakV",
+}
+
+#: 母离子选择里要留的几项（AutoMS2）。
+_PRECURSOR_FIELDS: dict[str, str] = {
+    "MaxPrecursorPerCycle": "maxPerCycle",
+    "PrecursorThresholdAbs": "absThreshold",
+    "PrecursorThresholdRel": "relThresholdPercent",
+    "MassErrorTol": "massErrorTolerancePpm",
+}
+
+
+def _local(tag: object) -> str:
+    return str(tag).rsplit("}", 1)[-1]
+
+
+def _child_text(element: ET.Element | None, name: str) -> str | None:
+    """按**本地名**取子元素文本（``AcqMethod.xml`` 与它的内嵌文档都带默认命名空间）。"""
+
+    if element is None:
+        return None
+    for child in element:
+        if _local(child.tag) == name:
+            return _text(child.text)
+    return None
+
+
+def _segment_index(reference: str | None) -> int | None:
+    """``RepeaterTimeSegment_3`` → 3；没有这个引用就是 ``None``。"""
+
+    match = re.search(r"_(\d+)$", reference or "")
+    return int(match.group(1)) if match else None
+
+
+def _section_nodes(document: ET.Element) -> list[dict[str, object]]:
+    """把 ``SectionInfo`` 摊平成记录（文档顺序即"参数相邻"的顺序）。"""
+
+    nodes: list[dict[str, object]] = []
+    for element in document.iter():
+        if _local(element.tag) != "SectionInfo":
+            continue
+        nodes.append(
+            {
+                "name": _child_text(element, "Name"),
+                "id": _child_text(element, "ID"),
+                "value": _child_text(element, "Value"),
+                "parentId": _child_text(element, "ParentID"),
+                "parentName": _child_text(element, "ParentName"),
+                "segment": _segment_index(_child_text(element, "RepeaterId2")),
+            }
+        )
+    return nodes
+
+
+def _children(
+    nodes: list[dict[str, object]], parent_id: object
+) -> list[dict[str, object]]:
+    if not isinstance(parent_id, str) or not parent_id:
+        return []
+    return [node for node in nodes if node["parentId"] == parent_id]
+
+
+def _numbers(
+    parameters: dict[str, str], *keys: str
+) -> float | None:
+    for key in keys:
+        value = _float(parameters.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _source_parameters(nodes: list[dict[str, object]]) -> dict[str, object]:
+    """把 ``Parameter/Id`` + ``Value`` 的**相邻两行**配成源参数。
+
+    这两行是位置配对的（``Name`` 分别是 ``Parameter`` 与 ``Value``，``ID`` 分别是
+    ``Id`` 与 ``Value``），所以按文档顺序扫描；按 ``ID`` 建字典会互相覆盖。
+    """
+
+    source: dict[str, object] = {}
+    pending: str | None = None
+    for node in nodes:
+        if node["id"] == "Id" and node["value"]:
+            pending = str(node["value"])
+            continue
+        if node["id"] == "Value" and pending is not None:
+            key = _SOURCE_FIELDS.get(pending)
+            if key:
+                number = _float(node["value"])  # type: ignore[arg-type]
+                source[key] = number if number is not None else node["value"]
+            pending = None
+    return source
+
+
+def _scan_segment(
+    nodes: list[dict[str, object]], segment: object
+) -> dict[str, object] | None:
+    for node in nodes:
+        if node["name"] == "Scan Segments" and node["segment"] == segment:
+            return node
+    for node in nodes:
+        if node["name"] == "Scan Segments":
+            return node
+    return None
+
+
+def _collect_experiments(nodes: list[dict[str, object]]) -> list[dict[str, object]]:
+    """一个 ``Acquisition Mode`` 一个实验：模式名 + 时间段 + 扫描段参数。
+
+    模式内部有两套命名：单模式写 ``MinRange``/``MaxRange``/``ScanRate``，
+    AutoMS2 写 ``MS1MinRange``/``MS2MinRange`` 之类。两套都认，认不出的不编。
+    """
+
+    experiments: list[dict[str, object]] = []
+    for mode in nodes:
+        name = mode["name"] or ""
+        if not name.startswith("Acquisition Mode "):
+            continue
+        by_id: dict[str, str] = {}
+        by_name: dict[str, str] = {}
+        for child in _children(nodes, mode["id"]):
+            if not isinstance(child["value"], str):
+                continue
+            if isinstance(child["id"], str):
+                by_id[child["id"]] = child["value"]
+            if isinstance(child["name"], str):
+                by_name[child["name"]] = child["value"]
+
+        experiment: dict[str, object] = {
+            "mode": name[len("Acquisition Mode ") :],
+            "timeSegment": mode["segment"],
+        }
+        segment = _scan_segment(nodes, mode["segment"])
+        if segment:
+            segment_parameters = {
+                str(child["name"]): str(child["value"])
+                for child in _children(nodes, segment["id"])
+                if child["name"] and child["value"]
+            }
+            if segment_parameters.get("Ion Polarity"):
+                experiment["polarity"] = segment_parameters["Ion Polarity"]
+            collision = _float(segment_parameters.get("Collision Energy"))
+            if collision is not None:
+                experiment["collisionEnergyV"] = collision
+
+        scan: dict[str, object] = {}
+        low = _numbers(by_id, "MinRange", "MS1MinRange")
+        high = _numbers(by_id, "MaxRange", "MS1MaxRange")
+        if low is not None and high is not None:
+            scan["rangeMz"] = [low, high]
+        elif low is not None:
+            scan["rangeMzMin"] = low
+        elif high is not None:
+            scan["rangeMzMax"] = high
+        rate = _numbers(by_id, "ScanRate", "MS1ScanRate")
+        if rate is not None:
+            scan["scanRateHz"] = rate
+        if scan:
+            experiment["scan"] = scan
+
+        msms: dict[str, object] = {}
+        low = _numbers(by_id, "MS2MinRange")
+        high = _numbers(by_id, "MS2MaxRange")
+        if low is not None and high is not None:
+            msms["rangeMz"] = [low, high]
+        elif low is not None:
+            msms["rangeMzMin"] = low
+        elif high is not None:
+            msms["rangeMzMax"] = high
+        rate = _numbers(by_id, "MS2ScanRate")
+        if rate is not None:
+            msms["scanRateHz"] = rate
+        isolation = by_id.get("IsolationWidthMS2")
+        if isolation:
+            msms["isolationWidth"] = isolation
+        fixed = _float(by_name.get("Use Fixed Collision Energies"))
+        if fixed is not None:
+            msms["collisionEnergy"] = {"mode": "fixed", "eV": fixed}
+
+        precursor: dict[str, object] = {}
+        for entry in _children(nodes, mode["id"]):
+            if entry["name"] == "Precursor Selection":
+                for item in _children(nodes, entry["id"]):
+                    key = _PRECURSOR_FIELDS.get(str(item["id"]))
+                    if key is None or not isinstance(item["value"], str):
+                        continue
+                    number = _float(item["value"])
+                    precursor[key] = number if number is not None else item["value"]
+                break
+        if precursor:
+            msms["precursor"] = precursor
+        if msms:
+            experiment["msms"] = msms
+
+        experiments.append(experiment)
+    return experiments
+
+
+def _centroid_thresholds(
+    nodes: list[dict[str, object]]
+) -> dict[str, float]:
+    thresholds: dict[str, float] = {}
+    for node in nodes:
+        if node["id"] in (
+            "MS1CentroidDataAbsThreshold",
+            "MS1CentroidDataRELThreshold",
+            "MS2CentroidDataAbsThreshold",
+            "MS2CentroidDataRELThreshold",
+        ):
+            number = _float(node["value"])  # type: ignore[arg-type]
+            if number is not None:
+                thresholds[str(node["id"])] = number
+    mapping = {
+        "MS1CentroidDataAbsThreshold": "ms1Abs",
+        "MS1CentroidDataRELThreshold": "ms1RelPercent",
+        "MS2CentroidDataAbsThreshold": "ms2Abs",
+        "MS2CentroidDataRELThreshold": "ms2RelPercent",
+    }
+    return {mapping[key]: value for key, value in thresholds.items()}
+
+
+def _read_identity(report: ET.Element | None) -> dict[str, object]:
+    identity: dict[str, object] = {}
+    for tag, key in _IDENTITY_FIELDS:
+        value = _child_text(report, tag)
+        if value is None:
+            continue
+        if key == "estimatedRunTimeMin":
+            number = _float(value)
+            identity[key] = number if number is not None else value
+        else:
+            identity[key] = value
+    return identity
+
+
+def _read_acqmethod(
+    path: Path,
+) -> tuple[dict[str, object], dict[str, object], str, list[str]]:
+    """读 ``AcqData/AcqMethod.xml``（方法报告，不是模块 XML）。
+
+    :returns: ``(ms, identity, status, warnings)``。``status`` 的取值与 ``method.status``
+        同一套；**缺这个文件不报警告**——GC 的那一代本来就没有它，喊一句只会变成噪音。
+    """
+
+    warnings: list[str] = []
+    if not path.is_file():
+        return {}, {}, "missing", warnings
+
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError) as error:
+        return {}, {}, "unparsed", [
+            f"AcqMethod.xml 解析失败（{type(error).__name__}）：MS 参数与方法身份读不到。"
+        ]
+
+    report = next(
+        (child for child in root if _local(child.tag) == "MethodReport"), None
+    )
+    identity = _read_identity(report)
+
+    payload = _child_text(report, "SCICDevicesXml")
+    if not payload:
+        return {}, identity, "unsupported", [
+            "AcqMethod.xml 里没有 SCICDevicesXml（扫描参数通常在这里），MS 参数读不到。"
+        ]
+    try:
+        document = ET.fromstring(payload)
+    except ET.ParseError as error:
+        return {}, identity, "unsupported", [
+            f"AcqMethod.xml 的内嵌扫描参数无法解析（{type(error).__name__}），MS 参数读不到。"
+        ]
+
+    nodes = _section_nodes(document)
+    experiments = _collect_experiments(nodes)
+    thresholds = _centroid_thresholds(nodes)
+    source = _source_parameters(nodes)
+
+    ms: dict[str, object] = {}
+    for node in nodes:
+        if node["name"] == "Expt. Type" and node["value"]:
+            ms["experimentType"] = node["value"]
+            break
+    for node in nodes:
+        if node["name"] == "Ion Mode" and node["value"]:
+            ms["ionizationMode"] = node["value"]
+            break
+    if "ionizationMode" not in ms:
+        for node in nodes:
+            if node["name"] == "Ion Source" and node["value"]:
+                ms["ionizationMode"] = node["value"]
+                break
+    if thresholds:
+        ms["centroidThresholds"] = thresholds
+    if source:
+        ms["source"] = source
+    if experiments:
+        ms["experiments"] = experiments
+
+    if experiments and (thresholds or source):
+        status = "parsed"
+    elif experiments or thresholds:
+        status = "partial"
+    else:
+        status = "unsupported"
+        warnings.append(
+            "AcqMethod.xml 里没有可识别的扫描段参数（没有 Acquisition Mode / "
+            "阈值），MS 参数读不到。"
+        )
+    return ms, identity, status, warnings
+
+
+def read_method(acq_data: str | Path) -> tuple[dict[str, object], list[str]]:
+    """读一个 ``.d`` 的方法参数与方法身份。
+
+    两半分开记账：``status`` 只描述 LC 模块 XML（泵/柱温/进样器），``msStatus``
+    描述 ``AcqMethod.xml``（MS 参数 + 方法身份）。这样"这一代没有 LC 模块 XML"
+    （GC）与"这份数据没有方法报告"不会被混成一句话。
+
+    :returns: ``(method, warnings)``。``method`` 至少带 ``status`` 与 ``msStatus``；
+        能读到时另有 ``directory``、``lc``、``ms``、``identity`` 与 ``provenance``。
+    :raises: 不抛——方法读不到只是元数据不完整，不该让整次调查失败。
+    """
+
+    acq = Path(acq_data)
+    warnings: list[str] = []
+    method = _read_lc(acq, warnings)
+
+    ms, identity, ms_status, ms_warnings = _read_acqmethod(acq / "AcqMethod.xml")
+    warnings.extend(ms_warnings)
+    method["msStatus"] = ms_status
+    if identity:
+        method["identity"] = identity
+    if ms:
+        method["ms"] = ms
+    if ms_status in ("parsed", "partial"):
+        provenance = method.get("provenance")
+        if not isinstance(provenance, dict):
+            provenance = {}
+        provenance["AcqMethod.xml"] = _file_fingerprint(acq / "AcqMethod.xml")
+        method["provenance"] = provenance
     return method, warnings

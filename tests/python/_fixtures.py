@@ -8,6 +8,7 @@ mzML 这一份是**真的写到磁盘上**、真的由 pymzML 解析的——因
 from __future__ import annotations
 
 import base64
+from html import escape
 from pathlib import Path
 import zlib
 from typing import Sequence
@@ -130,6 +131,128 @@ _METHOD_ALS = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
+#: ``AcqMethod.xml`` 里 ``SCICDevicesXml`` 的扫描段参数（一棵 ``SectionInfo`` 树）。
+#: 形状照真实 QTOF 单模式方法：一个时间段的扫描段 + 一个 ``Acquisition Mode MS1``。
+SCIC_MS1 = """<NewDataSet xmlns="http://tempuri.org/SCICDevices.xsd">
+  <SectionInfo><Name>QTOF</Name><ID>QTOF_1</ID><Value></Value><ParentID></ParentID><ParentName></ParentName></SectionInfo>
+  <SectionInfo><Name>Time Segments</Name><ID>TimeSegment</ID><Value></Value><ParentID>QTOF_1</ParentID><ParentName>QTOF</ParentName></SectionInfo>
+  <SectionInfo><Name>Ion Mode</Name><ID>IonMode</ID><Value>Dual AJS ESI</Value><ParentID>TimeSegment</ParentID><ParentName>Time Segments</ParentName></SectionInfo>
+  <SectionInfo><Name>Chromatograms</Name><ID>ChromatogramsTable</ID><Value></Value><ParentID>QTOF_1</ParentID><ParentName>QTOF</ParentName></SectionInfo>
+  <SectionInfo><Name>Expt. Type</Name><ID>ExperimentType</ID><Value>MS</Value><ParentID>ChromatogramsTable</ParentID><ParentName>Chromatograms</ParentName></SectionInfo>
+  <SectionInfo><Name>MS Abs. threshold</Name><ID>MS1CentroidDataAbsThreshold</ID><Value>200</Value><ParentID></ParentID><ParentName></ParentName></SectionInfo>
+  <SectionInfo><Name>MS Rel. threshold(%)</Name><ID>MS1CentroidDataRELThreshold</ID><Value>0.010</Value><ParentID></ParentID><ParentName></ParentName></SectionInfo>
+  <SectionInfo><Name>MS/MS Abs. threshold</Name><ID>MS2CentroidDataAbsThreshold</ID><Value>5</Value><ParentID></ParentID><ParentName></ParentName></SectionInfo>
+  <SectionInfo><Name>MS/MS Rel. threshold(%)</Name><ID>MS2CentroidDataRELThreshold</ID><Value>0.010</Value><ParentID></ParentID><ParentName></ParentName></SectionInfo>
+  <SectionInfo><Name>Time Segment 1</Name><ID>RepeaterTimeSegment_1</ID><Value></Value><ParentID>QTOF_1</ParentID><ParentName>QTOF</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Scan Segments</Name><ID>ScanSegment_1</ID><Value></Value><ParentID>RepeaterTimeSegment_1</ParentID><ParentName>Time Segment 1</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Scan Seg #</Name><ID>Index</ID><Value>1</Value><ParentID>ScanSegment_1</ParentID><ParentName>Scan Segments</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Ion Polarity</Name><ID>ionPolarity</ID><Value>Positive</Value><ParentID>ScanSegment_1</ParentID><ParentName>Scan Segments</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Collision Energy</Name><ID>CollisionEnergy</ID><Value>0</Value><ParentID>ScanSegment_1</ParentID><ParentName>Scan Segments</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Instrument Parameters</Name><ID>TimeSourceParameter_1</ID><Value></Value><ParentID>RepeaterTimeSegment_1</ParentID><ParentName>Time Segment 1</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Parameter</Name><ID>Id</ID><Value>Gas Temp (°C)</Value><ParentID>TimeSourceParameter_1</ParentID><ParentName>Instrument Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Value</Name><ID>Value</ID><Value>320</Value><ParentID>TimeSourceParameter_1</ParentID><ParentName>Instrument Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Parameter</Name><ID>Id</ID><Value>Gas Flow (l/min)</Value><ParentID>TimeSourceParameter_1</ParentID><ParentName>Instrument Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Value</Name><ID>Value</ID><Value>8</Value><ParentID>TimeSourceParameter_1</ParentID><ParentName>Instrument Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Scan Source Parameters</Name><ID>TS_1_ScanSourceParameter_1</ID><Value></Value><ParentID>RepeaterTimeSegment_1</ParentID><ParentName>Time Segment 1</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Parameter</Name><ID>Id</ID><Value>VCap</Value><ParentID>TS_1_ScanSourceParameter_1</ParentID><ParentName>Scan Source Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Value</Name><ID>Value</ID><Value>4000</Value><ParentID>TS_1_ScanSourceParameter_1</ParentID><ParentName>Scan Source Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Parameter</Name><ID>Id</ID><Value>Nozzle Voltage (V)</Value><ParentID>TS_1_ScanSourceParameter_1</ParentID><ParentName>Scan Source Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Value</Name><ID>Value</ID><Value>1000</Value><ParentID>TS_1_ScanSourceParameter_1</ParentID><ParentName>Scan Source Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Parameter</Name><ID>Id</ID><Value>Fragmentor</Value><ParentID>TS_1_ScanSourceParameter_1</ParentID><ParentName>Scan Source Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Value</Name><ID>Value</ID><Value>175</Value><ParentID>TS_1_ScanSourceParameter_1</ParentID><ParentName>Scan Source Parameters</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Acquisition Mode MS1</Name><ID>TS_1_AcqMS1</ID><Value></Value><ParentID>RepeaterTimeSegment_1</ParentID><ParentName>Time Segment 1</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Min Range (m/z)</Name><ID>MinRange</ID><Value>100</Value><ParentID>TS_1_AcqMS1</ParentID><ParentName>Acquisition Mode MS1</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Max Range (m/z)</Name><ID>MaxRange</ID><Value>1000</Value><ParentID>TS_1_AcqMS1</ParentID><ParentName>Acquisition Mode MS1</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+  <SectionInfo><Name>Scan Rate (spectra/sec)</Name><ID>ScanRate</ID><Value>1.00</Value><ParentID>TS_1_AcqMS1</ParentID><ParentName>Acquisition Mode MS1</ParentName><RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>
+</NewDataSet>"""
+
+#: AutoMS2 的形状：一个模式里同时有 MS 与 MS/MS 的范围，碰撞能是**固定值**。
+SCIC_AUTO_MS2 = SCIC_MS1.replace(
+    "<Name>Acquisition Mode MS1</Name><ID>TS_1_AcqMS1</ID>",
+    "<Name>Acquisition Mode AutoMS2</Name><ID>TS_1_AcqAutoMS2</ID>",
+).replace(
+    "<ParentID>TS_1_AcqMS1</ParentID>", "<ParentID>TS_1_AcqAutoMS2</ParentID>"
+).replace(
+    "<ID>MinRange</ID>", "<ID>MS1MinRange</ID>"
+).replace(
+    "<ID>MaxRange</ID>", "<ID>MS1MaxRange</ID>"
+).replace(
+    "<ID>ScanRate</ID>", "<ID>MS1ScanRate</ID>"
+).replace(
+    "</NewDataSet>",
+    "  <SectionInfo><Name>MS/MS Min Range (m/z)</Name><ID>MS2MinRange</ID><Value>20</Value>"
+    "<ParentID>TS_1_AcqAutoMS2</ParentID><ParentName>Acquisition Mode AutoMS2</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>MS/MS Max Range (m/z)</Name><ID>MS2MaxRange</ID><Value>150</Value>"
+    "<ParentID>TS_1_AcqAutoMS2</ParentID><ParentName>Acquisition Mode AutoMS2</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>MS/MS Scan Rate</Name><ID>MS2ScanRate</ID><Value>4.00</Value>"
+    "<ParentID>TS_1_AcqAutoMS2</ParentID><ParentName>Acquisition Mode AutoMS2</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>Isolation Width MS/MS</Name><ID>IsolationWidthMS2</ID><Value>Narrow</Value>"
+    "<ParentID>TS_1_AcqAutoMS2</ParentID><ParentName>Acquisition Mode AutoMS2</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>Use Fixed Collision Energies</Name><ID>CEFixed</ID><Value>10.00</Value>"
+    "<ParentID>TS_1_AcqAutoMS2</ParentID><ParentName>Acquisition Mode AutoMS2</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>Precursor Selection</Name><ID>PrecursorSelection</ID><Value></Value>"
+    "<ParentID>TS_1_AcqAutoMS2</ParentID><ParentName>Acquisition Mode AutoMS2</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>Max Precursors Per Cycle</Name><ID>MaxPrecursorPerCycle</ID><Value>3</Value>"
+    "<ParentID>PrecursorSelection</ParentID><ParentName>Precursor Selection</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>Threshold (Abs)</Name><ID>PrecursorThresholdAbs</ID><Value>1000</Value>"
+    "<ParentID>PrecursorSelection</ParentID><ParentName>Precursor Selection</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>Threshold (Rel)(%)</Name><ID>PrecursorThresholdRel</ID><Value>0.010</Value>"
+    "<ParentID>PrecursorSelection</ParentID><ParentName>Precursor Selection</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "  <SectionInfo><Name>Mass error tolerance</Name><ID>MassErrorTol</ID><Value>20</Value>"
+    "<ParentID>PrecursorSelection</ParentID><ParentName>Precursor Selection</ParentName>"
+    "<RepeaterId2>RepeaterTimeSegment_1</RepeaterId2></SectionInfo>\n"
+    "</NewDataSet>",
+)
+
+#: ``AcqMethod.xml`` 的外壳。``SCICDevicesXml`` 这一段在真实文件里是**转义后的 XML**，
+#: 所以这里也用 ``escape`` 写进去，让解析器走与真实文件相同的路径。
+_ACQMETHOD = """<?xml version="1.0" encoding="utf-8"?>
+<DataFileMethodReport xmlns="http://tempuri.org/DataFileReport.xsd">
+  <MethodReport>
+    <Version>{version}</Version>
+    <MethodName>{method_name}</MethodName>
+    <MethodPath>C:\\data\\methods\\{method_name} (Version: NA)</MethodPath>
+    <RCDevicesXml>&lt;DSRdlReport /&gt;</RCDevicesXml>
+    <SCICDevicesXml>{scic}</SCICDevicesXml>
+    <Operator>{operator}</Operator>
+    <EstRunTime>{run_time}</EstRunTime>
+    <CreatedBy>{operator}</CreatedBy>
+    <LastModifiedBy>{operator}</LastModifiedBy>
+    <CreationDate>2000-01-01 00:00:00+00:00</CreationDate>
+    <LastModificationDate>2000-01-02 00:00:00+00:00</LastModificationDate>
+  </MethodReport>
+</DataFileMethodReport>
+"""
+
+
+def acqmethod_xml(
+    scic: str = SCIC_MS1,
+    *,
+    method_name: str = "test method.m",
+    version: str = "5.0",
+    run_time: str = "13.00",
+    operator: str = "user",
+) -> str:
+    """拼一份 ``AcqMethod.xml``；``scic`` 是**未转义**的内嵌文档。"""
+
+    return _ACQMETHOD.format(
+        scic=escape(scic),
+        method_name=escape(method_name),
+        version=version,
+        run_time=run_time,
+        operator=escape(operator),
+    )
+
+
 def make_fake_d(
     root: Path,
     *,
@@ -148,6 +271,8 @@ def make_fake_d(
     with_sample_info: bool = True,
     with_method: bool = True,
     method_name: str = "test method.m",
+    with_acqmethod: bool = True,
+    acqmethod_body: str | None = None,
     msts_body: str | None = None,
 ) -> Path:
     """生成一个最小的安捷伦 ``.d`` 目录。
@@ -168,6 +293,8 @@ def make_fake_d(
     :param with_sample_info: 是否生成 ``sample_info.xml``。
     :param with_method: 是否生成方法目录（``AcqData/<方法名>.m/`` 与三个模块 XML）。
     :param method_name: 方法目录名；真实文件里它等于方法名（含空格、大小写不一）。
+    :param with_acqmethod: 是否生成 ``AcqData/AcqMethod.xml``（方法报告）。
+    :param acqmethod_body: 直接指定 ``AcqMethod.xml`` 内容（用于构造损坏/异形的方法报告）。
     :param msts_body: 直接指定 ``MSTS.xml`` 内容（用于构造损坏的 XML）。
     :returns: 生成的 ``.d`` 目录路径。
     """
@@ -196,6 +323,10 @@ def make_fake_d(
         (method_dir / "BinPump_1.xml").write_text(_METHOD_PUMP, encoding="utf-8")
         (method_dir / "TCC_1.xml").write_text(_METHOD_COLUMN, encoding="utf-8")
         (method_dir / "ALS_1.xml").write_text(_METHOD_ALS, encoding="utf-8")
+    if acqmethod_body is not None:
+        (acq / "AcqMethod.xml").write_text(acqmethod_body, encoding="utf-8")
+    elif with_acqmethod:
+        (acq / "AcqMethod.xml").write_text(acqmethod_xml(), encoding="utf-8")
     if with_profile:
         (acq / "MSProfile.bin").write_bytes(b"\x00" * 1024)
     if with_peak:

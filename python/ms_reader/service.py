@@ -202,6 +202,8 @@ def _method_view(method: dict[str, object], depth: str) -> dict[str, object]:
         summary["injectionVolumeUl"] = sampler["injectionVolumeUl"]
 
     view: dict[str, object] = {"status": method.get("status")}
+    if method.get("msStatus"):
+        view["msStatus"] = method["msStatus"]
     if method.get("directory"):
         view["directory"] = method["directory"]
     if summary:

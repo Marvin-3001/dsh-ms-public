@@ -111,7 +111,9 @@ class MethodMetadataTests(unittest.TestCase):
 
         method, warnings = read_method(acq)
 
-        self.assertEqual(method, {"status": "missing"})
+        # LC 那半缺失，但 AcqMethod.xml 还在：两半分开记账。
+        self.assertEqual(method["status"], "missing")
+        self.assertEqual(method["msStatus"], "parsed")
         self.assertTrue(any("没有方法目录" in item for item in warnings), warnings)
 
     def test_a_directory_without_module_xml_is_unsupported(self) -> None:
@@ -210,7 +212,7 @@ class MethodMetadataTests(unittest.TestCase):
     def test_a_missing_method_is_a_warning_on_the_metadata(self) -> None:
         metadata = read_d_metadata(make_fake_d(self.root, with_method=False))
 
-        self.assertEqual(metadata["method"], {"status": "missing"})
+        self.assertEqual(metadata["method"]["status"], "missing")
         self.assertTrue(
             any("方法目录" in item for item in metadata["warnings"]),
             metadata["warnings"],
