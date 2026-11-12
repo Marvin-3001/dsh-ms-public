@@ -324,6 +324,35 @@ test('render reports an SRM/MRM Thermo probe as a mode, not as "? MS1 spectra"',
   assert.ok(blocks[0].text.length < 7000, 'rendered Thermo probe must stay bounded')
 })
 
+test('probe headline names the model and the ionization it read', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const value = {
+    ...fixture('probe'),
+    acquisition: {
+      instrumentModel: 'SingleQuadrupole',
+      ionization: ['electron ionization'],
+      analyzers: ['quadrupole'],
+    },
+  }
+  const blocks = tool.output.render({ source: 'x.d' }, value)
+
+  assert.match(blocks[0].text, /SingleQuadrupole \(electron ionization\)/)
+  assert.match(blocks[0].text, /sample\.d: 87 scans/)
+})
+
+test('probe exposes the metadata depth, levels and deep switches', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const properties = tool.parameters.properties
+
+  // 这三个开关在 worker 里早就有实现，只差 schema 暴露——A7 要求三层同步。
+  assert.deepEqual(properties.metadataDepth?.enum, ['summary', 'full'])
+  assert.equal(properties.levels?.type, 'boolean')
+  assert.equal(properties.deep?.type, 'boolean')
+  assert.equal(properties.timeoutS?.type, 'number')
+})
+
 test('render reports the conversion verification outcome', () => {
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_convert')

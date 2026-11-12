@@ -369,6 +369,16 @@ _COLLISION_ENERGY = "MS:1000045"    # collision energy
 _POSITIVE_SCAN = "MS:1000130"
 _NEGATIVE_SCAN = "MS:1000129"
 
+#: 从 **scan 元素内部**读的 CV accession（实验条件，不是母离子）。
+#:
+#: 限定在 ``<scan>`` 内检索：这四个 accession 不会出现在 precursor 里，但把范围收窄
+#: 能保证"读到的是这一张谱的扫描条件"，而不是某个嵌套元素碰巧同名的项。
+_FILTER_STRING = "MS:1000512"       # filter string（Thermo 的 "FTMS + p ESI ..."）
+_ION_INJECTION_TIME = "MS:1000927"  # ion injection time（毫秒）
+_RESOLVING_POWER = "MS:1000800"     # mass resolving power
+_SCAN_WINDOW_LOW = "MS:1000501"     # scan window lower limit
+_SCAN_WINDOW_HIGH = "MS:1000500"    # scan window upper limit
+
 
 def _cv_values(element: Any, accession: str) -> list[str]:
     """按 accession 取出某个元素**内部**的 cvParam 原始取值（可能为空）。"""
@@ -514,6 +524,68 @@ def _precursor_of(spectrum: Any) -> dict[str, object] | None:
     return precursor or None
 
 
+def _first_descendant(element: Any, local_name: str) -> Any | None:
+    """取第一个本地名匹配的后代元素（用于从谱里定位 ``<scan>``）。"""
+
+    iterator = getattr(element, "iter", None)
+    if not callable(iterator):
+        return None
+    try:
+        for node in iterator():
+            tag = str(getattr(node, "tag", ""))
+            if tag.rsplit("}", 1)[-1] == local_name:
+                return node
+    except Exception:  # noqa: BLE001 - 畸形 XML 不能中断整次读取
+        return None
+    return None
+
+
+def _cv_text(element: Any, accession: str) -> str | None:
+    """取某个 accession 的第一个非空**文本**取值。"""
+
+    for value in _cv_values(element, accession):
+        text = str(value).strip()
+        if text:
+            return text
+    return None
+
+
+def _scan_conditions_of(spectrum: Any) -> dict[str, object] | None:
+    """一张谱的扫描条件：filter string、注入时间、分辨率、扫描窗口。
+
+    只报文件里确实记了的字段（缺的键不出现）。这些量是**实验条件**，与母离子
+    不是一回事：EI/MS1 谱没有母离子，但一样有扫描窗口与分辨率。
+    """
+
+    element = getattr(spectrum, "element", None)
+    if element is None:
+        return None
+    scan = _first_descendant(element, "scan")
+    if scan is None:
+        return None
+
+    conditions: dict[str, object] = {}
+    filter_string = _cv_text(scan, _FILTER_STRING)
+    if filter_string:
+        conditions["filterString"] = filter_string
+    injection = _first_float(_cv_values(scan, _ION_INJECTION_TIME))
+    if injection is not None:
+        conditions["ionInjectionTime"] = injection
+    resolving = _first_float(_cv_values(scan, _RESOLVING_POWER))
+    if resolving is not None:
+        conditions["resolvingPower"] = resolving
+    window: dict[str, float] = {}
+    low = _first_float(_cv_values(scan, _SCAN_WINDOW_LOW))
+    high = _first_float(_cv_values(scan, _SCAN_WINDOW_HIGH))
+    if low is not None:
+        window["lowerLimit"] = low
+    if high is not None:
+        window["upperLimit"] = high
+    if window:
+        conditions["scanWindow"] = window
+    return conditions or None
+
+
 def _merge_precursors(
     precursors: Sequence[dict[str, object] | None], warnings: list[str]
 ) -> dict[str, object] | None:
@@ -536,8 +608,16 @@ def _merge_precursors(
     return None
 
 
-def _extract(spectrum: Any) -> tuple[np.ndarray, np.ndarray, int, dict[str, object] | None]:
-    """从 pymzML 谱对象里取出 m/z、强度、ms level 与母离子信息。"""
+def _extract(
+    spectrum: Any,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    int,
+    dict[str, object] | None,
+    dict[str, object] | None,
+]:
+    """从 pymzML 谱对象里取出 m/z、强度、ms level、母离子信息与扫描条件。"""
 
     mz_values = np.asarray(spectrum.mz, dtype=float)
     intensity_values = np.asarray(spectrum.i, dtype=float)
@@ -550,13 +630,25 @@ def _extract(spectrum: Any) -> tuple[np.ndarray, np.ndarray, int, dict[str, obje
         level = int(spectrum.ms_level)
     except (AttributeError, TypeError, ValueError):
         level = 1
-    return mz_values, intensity_values, (level if level >= 1 else 1), _precursor_of(spectrum)
+    return (
+        mz_values,
+        intensity_values,
+        (level if level >= 1 else 1),
+        _precursor_of(spectrum),
+        _scan_conditions_of(spectrum),
+    )
 
 
 def read_spectrum_by_index(
     handle: MzmlHandle, index: int
-) -> tuple[np.ndarray, np.ndarray, int, dict[str, object] | None]:
-    """按索引读取一张质谱，连同它的母离子信息（没有就是 ``None``）。
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    int,
+    dict[str, object] | None,
+    dict[str, object] | None,
+]:
+    """按索引读取一张质谱，连同它的母离子信息与扫描条件（没有就是 ``None``）。
 
     优先用 mzML 索引直接定位（实测约 1 ms）；文件没有索引时，
     退化为重新遍历一次文件，并在 handle 上留下告警。
@@ -664,7 +756,7 @@ def tic_from_spectra(
     sums = np.empty(handle.scan_count, dtype=float)
     empty_scans = 0
     for index in range(handle.scan_count):
-        mz_values, intensity_values, _, _ = read_spectrum_by_index(handle, index)
+        mz_values, intensity_values, _, _, _ = read_spectrum_by_index(handle, index)
         if mz_values.size == 0:
             empty_scans += 1
             sums[index] = 0.0
@@ -954,7 +1046,7 @@ def select_scan(
     best_index = int(candidates[0])
     best_total = -1.0
     for index in candidates.tolist():
-        _, intensity_values, _, _ = read_spectrum_by_index(handle, index)
+        _, intensity_values, _, _, _ = read_spectrum_by_index(handle, index)
         total = float(intensity_values.sum()) if intensity_values.size else 0.0
         if total > best_total:
             best_total = total
@@ -996,7 +1088,7 @@ def spectrum_at(
     levels: list[int] = []
     precursors: list[dict[str, object] | None] = []
     for index in indices:
-        mz_values, intensity_values, level, precursor = read_spectrum_by_index(
+        mz_values, intensity_values, level, precursor, _ = read_spectrum_by_index(
             handle, index
         )
         mz_blocks.append(mz_values)
@@ -1163,7 +1255,9 @@ def scan_overview(
     records: list[dict[str, object]] = []
     empty_scans = 0
     for index in range(0, handle.scan_count, stride):
-        mz_values, intensity_values, level, precursor = read_spectrum_by_index(handle, index)
+        mz_values, intensity_values, level, precursor, conditions = (
+            read_spectrum_by_index(handle, index)
+        )
         mask = np.isfinite(mz_values) & np.isfinite(intensity_values)
         if mz_min is not None:
             mask &= mz_values >= mz_min
@@ -1196,6 +1290,9 @@ def scan_overview(
             )
             if transition is not None:
                 record["transitionId"] = transition
+        # 扫描条件（filter string / 注入时间 / 分辨率 / 窗口）同理：缺的键不出现。
+        if conditions is not None:
+            record["scan"] = conditions
         records.append(record)
 
     warnings = list(handle.warnings)

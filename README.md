@@ -17,12 +17,12 @@
 
 | 工具 | 作用 |
 |---|---|
-| `ms_probe` | 不转换就读元数据。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态、机型、样品名。Thermo `.raw`：机型、序列号、采集时间、MS1 谱数、RT 范围、profile 每谱点数；**没有 MS1 谱且时间轴为 0–0 时报 `acquisitionMode`（SRM/MRM，无 MS1 记录）并指向色谱图路线**。mzML：谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
+| `ms_probe` | 不转换就读元数据，**所有输入都返回同一个 `acquisition` 块**（机型、序列号、电离、分析器、检测器、软件、样品、采集时间、`provenance`）。安捷伦 `.d`：扫描数、RT 起止、时长、采集状态，外加 `Devices.xml` 的设备清单（序列号/固件/驱动，LC-MS 数据里还带 LC 模块）与 `sequence.xml` 的进样信息；电离/分析器由 `msaccess metadata` 补上。Thermo `.raw`：`msaccess run_summary` 的机型/序列号/采集时间/MS1 谱数/RT 范围/点数分位，加 `msaccess metadata` 的电离、分析器、样品名、软件、文件内容；**没有 MS1 谱且时间轴为 0–0 时报 `acquisitionMode`（SRM/MRM，无 MS1 记录）并指向色谱图路线**。mzML：**文件头元数据**（机型/序列号/电离/分析器/软件/样品/时间戳/源文件/数据加工）+ 谱图数、**色谱图数**、峰数统计与 apex，`dataKind` 区分 `spectra` / `chromatogram-only` / `empty`。`metadataDepth=summary`（默认）只给常用字段与设备/源文件/样品字段的**计数**，`full` 才展开（仍有上限并报 `*Omitted`）；`levels=true` 另给 `spectrumCounts`（Thermo 要数秒，默认关）。对 `.d` / `.raw` 还会回报 `conversion` 块：这台机器能不能转换、用的是哪一份 msconvert、不能转时为什么。**建议第一步调用**：它给出的厂商侧谱数是后面转换核对结果的参照 |
 | `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；同时数出产物里**谱与色谱图各多少**（`verification.product`）：0/0 报错，只有色谱图的产物按"0 谱 + N 色谱图"如实回报。已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
-| `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC、**逐谱母离子信息**与**单点 MS2 的 transition 身份**（`basePeakMz` / `transitionId`），完整表格落盘 CSV |
+| `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC、**逐谱母离子信息**、**扫描条件**（filter string / 注入时间 / 分辨率 / 扫描窗口）与**单点 MS2 的 transition 身份**（`basePeakMz` / `transitionId`），完整表格落盘 CSV |
 | `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`scanMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
 
 转换完整性的判据一律来自厂商自己，而不是我们转出来的 mzML：安捷伦读 `AcqData/MSTS.xml` 的
@@ -53,7 +53,9 @@
 
 - **缺的字段不出现，不是 0。** `scans_*.csv` 里对应的单元格为**空**——空表示"该谱没有这项信息"
   （MS1 / EI 本来就没有母离子），与"强度是 0"是两件事。
-- `scans_*.csv` **恒定 12 列**，不会因为某份数据全是 MS1 就退回 5 列。
+- `scans_*.csv` **恒定 16 列**，不会因为某份数据全是 MS1 就退回 5 列。后 4 列是**扫描条件**
+  （`filterString` / `ionInjectionTime` / `resolvingPower` / `scanWindow`），文件没记录就是空单元格。
+  `scanWindow` 写成 `lower-upper`（例如 `50-600`），缺一端就只写一端。
 - `window` 模式把多张谱合并成一张时，只有各谱的母离子信息**完全一致**才给出；不一致就不给、
   并在 `warnings` 里说明。挑一个来代表合并谱，会让人以为那是测出来的那一个。
 - **最后两列是单点 MS2 的 transition 身份**：`basePeakMz` 是该记录**所选峰集**里最强峰的 m/z
@@ -127,8 +129,8 @@ msconvert 是**唯一**的转换路径：本插件不做离线解码，也不自
 
 | 输入 | 还能做什么 | 做不了什么 |
 |---|---|---|
-| 安捷伦 `.d` | `ms_probe` 读元数据（扫描数、RT 范围、采集状态、机型、样品名） | 任何"峰"：`ms_convert`、`ms_spectrum`、`ms_tic`、`ms_eic`、`ms_scans`、`ms_chromatogram` |
-| Thermo `.raw` | 无——它的元数据来自 `msaccess`，与 msconvert 同一个安装包 | 同上 |
+| 安捷伦 `.d` | `ms_probe` 读元数据（扫描数、RT 范围、采集状态、设备清单与序列号、样品与进样信息；电离/分析器只有 `Devices.xml` 的类别提示） | 任何"峰"：`ms_convert`、`ms_spectrum`、`ms_tic`、`ms_eic`、`ms_scans`、`ms_chromatogram` |
+| Thermo `.raw` | **无**——它的 `ms_probe` 元数据也来自 `msaccess`，与 msconvert 同一个安装包 | 同上 |
 | 已有 `.mzML` | 全部读取类工具 | 不需要转换，因此也不需要 msconvert |
 
 `ms_probe` 对 `.d` / `.raw` 的返回里带一个 `conversion` 块，直接说明这台机器能不能转、
@@ -223,7 +225,8 @@ python3 -m venv .venv
 `msconvert` 相关的参数（`peakPicking`、`msLevel`、`keepMsLevels`、
 `thresholdMode`/`thresholdValue`/`thresholdOrientation`、`simAsSpectra`、`srmAsSpectra`、
 `timeoutS`）是逐次调用的工具参数，不在这里配置。**它们出现在每一个可能触发转换的工具上**
-（`ms_probe` 只有 `msconvertPath`），因为任何一次读取都可能因为需要转换而用到它们。
+（`ms_probe` 只有 `msconvertPath` 与它自己的 `metadataDepth`/`levels`/`deep`/`timeoutS`），
+因为任何一次读取都可能因为需要转换而用到它们。
 
 要点（每个参数的完整说明见工具 schema）：
 
@@ -407,6 +410,17 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
 - **不读厂商原始数据的二进制**。安捷伦 `.d` 的元数据取自旁挂 XML；`.raw` 一律交给
   ProteoWizard。格式识别只读文件头，不做部分解析——部分解析会产出一份并非仪器实测的结果，
   而下游无从分辨。
+- **安捷伦 `.d` 的 `runDurationS` 只在 `Contents.xml` v4 及以后存在。** v3 文件里没有
+  `TotalRunDuration` 这个元素，此时该键**不出现**并附一条 warning；**不会**拿
+  `rtEndMin - rtStartMin` 顶替——那是扫描覆盖范围，不是采集时长。
+- **没有 msaccess 的机器上，`.d` 的电离方式与分析器仍然读不到。** 旁挂 XML 里没有这两项
+  （`Devices.xml` 只写仪器类别），所以此时 `ionization`/`analyzers` 不出现，只给一个标注为推断的
+  `analyzerHint`（取自设备的 `Name`，如 `SingleQuadrupole`）。`.d` 的其余元数据不受影响。
+- **mzML 的机型识别要用本机 pymzML 的 obo 缓存**（判断 accession 是否属于机型子树）。缓存里
+  没有该版本时插件**不会联网下载**，只退回按名称匹配，并在**一个机型都没认出来**时记一条
+  warning。
+- **`acquisition` 的展开程度由 `metadataDepth` 决定**：`summary`（默认）只报设备数与样品字段数，
+  要设备清单/全部样品字段请传 `full`；两者都有上限，被截断时给出 `*Omitted` 计数。
 - **sidecar 被删除后不会"尽力复用"**：插件无法确认目标路径上的 mzML 属于谁，于是重新转换。
   这是刻意的取舍，见"输出目录"。
 - **失败转换留下的残留物不会被自动删除。** 插件只**报告**不**修复**：那份文件是本插件

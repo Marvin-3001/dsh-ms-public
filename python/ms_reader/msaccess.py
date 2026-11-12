@@ -134,13 +134,22 @@ def parse_run_summary(text: str) -> dict[str, object]:
         "filename": record.get("Filename") or None,
         "ms1Count": int(ms1) if ms1 is not None else None,
         "zoomCount": int(_number(record.get("Zooms")) or 0),
+        "chargeCount": int(_number(record.get("Charges")) or 0),
         "ms1PointsMean": _number(record.get("MS1 PtsMean")),
+        "ms1PointsMin": _number(record.get("MS1 PtsMin")),
+        "ms1PointsQ1": _number(record.get("MS1 PtsQ1")),
+        "ms1PointsQ2": _number(record.get("MS1 PtsQ2")),
+        "ms1PointsQ3": _number(record.get("MS1 PtsQ3")),
         "ms1PointsMax": _number(record.get("MS1 PtsMax")),
         # msaccess 的 RT 单位是秒；同时给出分钟，避免调用方自己换算。
         "rtStartS": min_rt_s,
         "rtEndS": max_rt_s,
         "rtStartMin": None if min_rt_s is None else min_rt_s / 60.0,
         "rtEndMin": None if max_rt_s is None else max_rt_s / 60.0,
+        # BPI 的时间分位：告诉调用方"基线电流最强的那一段落在哪"。
+        "rtAt25PercentBpiS": _number(record.get("RT@25%BPI")),
+        "rtAt50PercentBpiS": _number(record.get("RT@50%BPI")),
+        "rtAt75PercentBpiS": _number(record.get("RT@75%BPI")),
     }
 
 
@@ -191,6 +200,267 @@ def parse_spectrum_table(text: str) -> dict[str, object]:
         "rtStartMin": min(retentions) / 60.0 if retentions else None,
         "rtEndMin": max(retentions) / 60.0 if retentions else None,
     }
+
+
+def _put(parent: dict[str, object], key: str, value: object) -> None:
+    """往一层里放一个键；同名键出现多次时收成列表。"""
+
+    if key not in parent:
+        parent[key] = value
+        return
+    existing = parent[key]
+    if isinstance(existing, list):
+        existing.append(value)
+    else:
+        parent[key] = [existing, value]
+
+
+def parse_indented(text: str) -> dict[str, object]:
+    """把 ``msaccess -x "metadata"`` 的缩进文本解析成嵌套字典。
+
+    ``-x metadata`` **不是**分隔符表格，而是按 XML 层级缩进的文本（见
+    :func:`parse_metadata`）。同名键（``cvParam``、``sourceFile``、``analyzer``）
+    会出现多次，因此重复键收成列表；没有冒号的裸行（真实的输出末尾有一行
+    ``dataProcessingList``）按"这一节没有内容"跳过。
+    """
+
+    root: dict[str, object] = {}
+    stack: list[tuple[int, dict[str, object]]] = [(-1, root)]
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ":" not in stripped:
+            continue
+        indent = len(line) - len(line.lstrip())
+        key, _, value = stripped.partition(":")
+        key = key.strip()
+        value = value.strip()
+        while len(stack) > 1 and indent <= stack[-1][0]:
+            stack.pop()
+        parent = stack[-1][1]
+        if value:
+            _put(parent, key, value)
+        else:
+            child: dict[str, object] = {}
+            _put(parent, key, child)
+            stack.append((indent, child))
+    return root
+
+
+def _many(value: object) -> list[object]:
+    """把一个可能重复的键取成列表。"""
+
+    if value is None:
+        return []
+    return list(value) if isinstance(value, list) else [value]
+
+
+def _label(param: object) -> str | None:
+    """一条 ``cvParam: <name>`` 行里的名字。"""
+
+    if isinstance(param, dict):
+        param = param.get("cvParam")
+    if isinstance(param, str):
+        text = param.strip()
+        return text or None
+    return None
+
+
+def parse_metadata(text: str) -> dict[str, object]:
+    """解析 ``msaccess -x "metadata"`` 的输出。
+
+    这份输出是 msconvert 写出 mzML 的 ``fileDescription`` / ``sampleList`` /
+    ``instrumentConfigurationList`` / ``softwareList``，**但不含**
+    ``referenceableParamGroup`` 的内容——所以机型与序列号仍要 ``run_summary``。
+
+    返回的是"能填进 ``acquisition`` 的字段"，不是一个独立的元数据模型：
+    调用方按字段合并，并保留这里的 ``provenance``。
+
+    :raises MsError: 输出对不上这套层级（例如拿错了文件）。
+    """
+
+    root = parse_indented(text)
+    if not root:
+        raise MsError(
+            "MSACCESS_BAD_OUTPUT",
+            f"msaccess metadata 的输出无法解析：{text[:200]!r}",
+        )
+
+    provenance: dict[str, str] = {}
+    result: dict[str, object] = {}
+
+    description = root.get("fileDescription")
+    description = description if isinstance(description, dict) else {}
+
+    content = description.get("fileContent")
+    content = content if isinstance(content, dict) else {}
+    content_names = [
+        name
+        for name in (_label(item) for item in _many(content.get("cvParam")))
+        if name
+    ]
+    if content_names:
+        flags: dict[str, bool] = {}
+        lowered = [name.lower() for name in content_names]
+        if any("centroid spectrum" in name for name in lowered):
+            flags["centroid"] = True
+        if any("profile spectrum" in name for name in lowered):
+            flags["profile"] = True
+        if any("total ion current chromatogram" in name for name in lowered):
+            flags["hasTicChromatogram"] = True
+        if flags:
+            result["fileContent"] = flags
+            provenance["fileContent"] = "msaccess:metadata"
+
+    source_files: list[dict[str, str]] = []
+    source_root = description.get("sourceFileList")
+    source_root = source_root if isinstance(source_root, dict) else {}
+    for entry in _many(source_root.get("sourceFile")):
+        if not isinstance(entry, dict):
+            continue
+        item = {
+            key: str(entry[key])
+            for key in ("id", "name", "location")
+            if isinstance(entry.get(key), str) and entry.get(key)
+        }
+        if item:
+            source_files.append(item)
+    if source_files:
+        result["sourceFiles"] = source_files
+        provenance["sourceFiles"] = "msaccess:metadata"
+
+    sample_root = root.get("sampleList")
+    sample_root = sample_root if isinstance(sample_root, dict) else {}
+    sample = sample_root.get("sample")
+    sample_name: str | None = None
+    for entry in _many(sample):
+        if not isinstance(entry, dict):
+            continue
+        if not sample_name and isinstance(entry.get("name"), str):
+            sample_name = entry.get("name") or None
+        for param in _many(entry.get("cvParam")):
+            text_value = _label(param)
+            if text_value and text_value.lower().startswith("sample name"):
+                _, _, tail = text_value.partition(",")
+                if tail.strip():
+                    sample_name = tail.strip()
+    if sample_name:
+        result["sampleName"] = sample_name
+        provenance["sampleName"] = "msaccess:metadata"
+
+    ionization: list[str] = []
+    analyzers: list[str] = []
+    detector: str | None = None
+    ic_root = root.get("instrumentConfigurationList")
+    ic_root = ic_root if isinstance(ic_root, dict) else {}
+    for configuration in _many(ic_root.get("instrumentConfiguration")):
+        if not isinstance(configuration, dict):
+            continue
+        components = configuration.get("componentList")
+        components = components if isinstance(components, dict) else {}
+        for role in ("source", "analyzer", "detector"):
+            for component in _many(components.get(role)):
+                if not isinstance(component, dict):
+                    continue
+                for param in _many(component.get("cvParam")):
+                    label = _label(param)
+                    if not label:
+                        continue
+                    lowered = label.lower()
+                    if role == "source":
+                        if "inlet" in lowered:
+                            continue
+                        # `microelectrospray`（QTOF）不含 "ioniz"/"ionis"，但它是电离方式。
+                        if (
+                            "ioniz" in lowered
+                            or "ionis" in lowered
+                            or "electrospray" in lowered
+                            or "nanospray" in lowered
+                            or "apci" in lowered
+                        ) and label not in ionization:
+                            ionization.append(label)
+                    elif role == "analyzer":
+                        if label not in analyzers:
+                            analyzers.append(label)
+                    elif role == "detector" and detector is None:
+                        detector = label
+    if ionization:
+        result["ionization"] = ionization
+        provenance["ionization"] = "msaccess:metadata"
+    if analyzers:
+        result["analyzers"] = analyzers
+        provenance["analyzers"] = "msaccess:metadata"
+    if detector:
+        result["detector"] = detector
+        provenance["detector"] = "msaccess:metadata"
+
+    software: list[dict[str, str]] = []
+    software_root = root.get("softwareList")
+    software_root = software_root if isinstance(software_root, dict) else {}
+    for entry in _many(software_root.get("software")):
+        if not isinstance(entry, dict):
+            continue
+        cv_name = next(
+            (name for name in (_label(item) for item in _many(entry.get("cvParam"))) if name),
+            None,
+        )
+        identifier = entry.get("id") if isinstance(entry.get("id"), str) else None
+        label = cv_name or identifier
+        if not label:
+            continue
+        item: dict[str, str] = {"name": label}
+        if isinstance(entry.get("version"), str) and entry["version"]:
+            item["version"] = str(entry["version"])
+        software.append(item)
+    if software:
+        result["software"] = software
+        provenance["software"] = "msaccess:metadata"
+
+    result["provenance"] = provenance
+    return result
+
+
+def read_metadata(
+    source: str | Path,
+    *,
+    msaccess_path: str | Path | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> dict[str, object]:
+    """读厂商原始数据的文件头元数据（``-x "metadata"``）。
+
+    只解析文件头，**不读谱**：实测 337 MB 的 Thermo ``.raw`` 用时 0.46 s
+    （同一文件的 ``run_summary`` 要 5.36 s）。
+
+    :returns: :func:`parse_metadata` 的结果，外加 ``elapsedS``。
+    :raises MsError: msaccess 缺失、执行失败或没有产出文件。
+    """
+
+    path = Path(source).expanduser()
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="dsh-ms-msaccess-md-") as tmp:
+        output_dir = Path(tmp)
+        completed = _run_msaccess(
+            path,
+            "metadata",
+            output_dir=output_dir,
+            msaccess_path=msaccess_path,
+            timeout_s=timeout_s,
+        )
+        produced = sorted(item for item in output_dir.iterdir() if item.is_file())
+        if completed.returncode != 0 or not produced:
+            raise MsError(
+                "MSACCESS_FAILED",
+                f"msaccess metadata 读取 {path.name} 失败"
+                f"（退出码 {completed.returncode}）：{_log_tail(completed)}",
+            )
+        # 产物名形如 <文件名>.metadata.txt；只有一个文件，直接取。
+        raw_text = produced[0].read_text(encoding="utf-8", errors="replace")
+
+    result = parse_metadata(raw_text)
+    result["elapsedS"] = round(time.perf_counter() - started, 2)
+    return result
 
 
 def read_run_summary(

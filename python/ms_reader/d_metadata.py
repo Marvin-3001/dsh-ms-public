@@ -5,10 +5,15 @@
 
 * ``MSTS.xml``：时间段划分、每个时间段的起止保留时间与扫描数。
 * ``Contents.xml``：采集时间、采集状态、机型、总时长、软件版本。
-* ``sample_info.xml``：样品名、进样位置、方法路径等。
+* ``sample_info.xml``：样品名、进样位置、方法路径等（**全量字段**，不再只取白名单）。
+* ``Devices.xml``：设备清单 —— 序列号、固件、驱动、型号（LC-MS 数据里还带 LC 设备）。
+* ``sequence.xml``：进样体积、样品类型、瓶位、方法名。
 
 先读元数据再转换有两个直接好处：转换前就能回答「这个文件有什么」，
 转换后又能拿扫描数核对 msconvert 是否静默截断。
+
+**不读任何 ``.bin``**：二进制格式没有公开的字节布局（``MSScan.xsd`` 只声明字段
+顺序，不含偏移），按 `README` 的边界，逐谱信息留给转换后的 mzML。
 """
 
 from __future__ import annotations
@@ -24,15 +29,18 @@ _ACQ_STATUS = {0: "init", 1: "acquiring", 2: "complete"}
 _MEASUREMENT_TYPE = {0: "unknown", 1: "infusion", 2: "chromatographic"}
 _SEPARATION_TECHNIQUE = {0: "unspecified", 1: "none", 2: "gc", 3: "lc", 4: "ce"}
 
-# sample_info.xml 里我们关心的字段名（中文名一并覆盖，便于不同版本）。
+#: ``sample_info.xml`` 里做 ``sample`` 固定键的字段名。
+#:
+#: 这些是**真实文件里的写法**。曾经的名单写成 ``Instrument Name`` / ``Operator``，
+#: 而安捷伦写的是 ``InstrumentName`` / ``OperatorName`` —— 那三条永远匹配不上，
+#: 所以机型与操作员一直静默丢失（测试用的 fake ``.d`` 恰好只写了另外两个名字）。
 _INTERESTING_SAMPLE_FIELDS = (
     "Sample Name",
     "Sample ID",
     "Sample Position",
-    "Instrument Name",
+    "InstrumentName",
     "Method",
-    "Acquisition Method",
-    "Operator",
+    "OperatorName",
     "Data File",
 )
 
@@ -82,12 +90,12 @@ def _parse_xml(path: Path) -> ET.Element | None:
         return None
 
 
-def _read_time_segments(acq_data: Path) -> list[dict[str, object]]:
-    """读取 ``MSTS.xml`` 的时间段列表。"""
+def _read_time_segments(acq_data: Path) -> tuple[list[dict[str, object]], int | None]:
+    """读取 ``MSTS.xml`` 的时间段列表与 ``IRMStatus``。"""
 
     root = _parse_xml(acq_data / "MSTS.xml")
     if root is None:
-        return []
+        return [], None
 
     segments: list[dict[str, object]] = []
     for element in root.iter("TimeSegment"):
@@ -106,11 +114,16 @@ def _read_time_segments(acq_data: Path) -> list[dict[str, object]]:
                 ),
             }
         )
-    return segments
+    return segments, _int_or_none(_text(root.find("IRMStatus")))
 
 
 def _read_contents(acq_data: Path) -> dict[str, object]:
-    """读取 ``Contents.xml`` 里采集层面的字段。"""
+    """读取 ``Contents.xml`` 里采集层面的字段。
+
+    ``hasTotalRunDuration`` 单列出来：``TotalRunDuration`` 只有 v4 文件写，
+    v3 文件整条元素都不存在。区分"元素缺失"与"元素在但值读不出来"，
+    才能给出准确的提示（前者是文件版本，后者才是解析问题）。
+    """
 
     root = _parse_xml(acq_data / "Contents.xml")
     if root is None:
@@ -120,22 +133,30 @@ def _read_contents(acq_data: Path) -> dict[str, object]:
     measurement_code = _int_or_none(_text(root.find("MeasurementType")))
     separation_code = _int_or_none(_text(root.find("SeparationTechnique")))
     locked_code = _int_or_none(_text(root.find("LockedMode")))
+    medical_code = _int_or_none(_text(root.find("MedicalDevice")))
+    duration_element = root.find("TotalRunDuration")
 
     return {
         "acquiredTime": _text(root.find("AcquiredTime")),
         "acqStatusCode": status_code,
         "acqStatus": _ACQ_STATUS.get(status_code, "unknown"),
         "instrument": _text(root.find("InstrumentName")),
-        "runDurationS": _float_or_none(_text(root.find("TotalRunDuration"))),
+        "runDurationS": _float_or_none(_text(duration_element)),
+        "hasTotalRunDuration": duration_element is not None,
         "measurementType": _MEASUREMENT_TYPE.get(measurement_code, "unknown"),
         "separationTechnique": _SEPARATION_TECHNIQUE.get(separation_code, "unknown"),
         "lockedMode": bool(locked_code),
+        "medicalDevice": bool(medical_code),
         "softwareVersion": _text(root.find("AcqSoftwareVersion")),
     }
 
 
-def _read_sample_info(acq_data: Path) -> dict[str, str]:
-    """读取 ``sample_info.xml`` 中我们关心的命名字段。"""
+def _read_sample_fields(acq_data: Path) -> dict[str, str]:
+    """读取 ``sample_info.xml`` 的**全部**非空字段。
+
+    白名单只用来挑 ``sample`` 的固定键；整份字段表另存 ``sampleFields``，
+    这样"没在白名单里"的信息不会静默消失（操作员、进样体积、样品类型都在里面）。
+    """
 
     root = _parse_xml(acq_data / "sample_info.xml")
     if root is None:
@@ -147,9 +168,70 @@ def _read_sample_info(acq_data: Path) -> dict[str, str]:
         value = _text(field.find("Value"))
         if name is None or value is None:
             continue
-        if name in _INTERESTING_SAMPLE_FIELDS:
-            fields[name] = value
+        fields[name] = value
     return fields
+
+
+def _read_devices(acq_data: Path) -> list[dict[str, object]]:
+    """读取 ``Devices.xml`` 的设备清单。
+
+    ``role`` 只区分"质谱主机 / 其它"：本机三份真实数据都把质谱主机写成
+    ``DeviceID="1"``，其余（QTOF 数据里的 ``BinPump``/``TCC``）标 ``auxiliary``。
+    **不进一步猜**某台 auxiliary 是泵还是柱温箱——那是设备名，不是元数据字段。
+    """
+
+    root = _parse_xml(acq_data / "Devices.xml")
+    if root is None:
+        return []
+
+    devices: list[dict[str, object]] = []
+    for element in root.iter("Device"):
+        device_id = element.get("DeviceID")
+        item: dict[str, object] = {}
+        for key, tag in (
+            ("name", "Name"),
+            ("model", "ModelNumber"),
+            ("serial", "SerialNumber"),
+            ("firmware", "FirmwareVersion"),
+            ("driver", "DriverVersion"),
+            ("type", "Type"),
+        ):
+            value = _text(element.find(tag))
+            if value is not None:
+                item[key] = value
+        if not item:
+            continue
+        if device_id is not None:
+            item["deviceId"] = device_id
+            item["role"] = "ms" if device_id == "1" else "auxiliary"
+        devices.append(item)
+    return devices
+
+
+def _read_sequence(acq_data: Path) -> dict[str, object]:
+    """读取 ``sequence.xml`` 里与本次进样有关的一行。"""
+
+    root = _parse_xml(acq_data / "sequence.xml")
+    if root is None:
+        return {}
+    element = root.find(".//Sequence")
+    if element is None:
+        return {}
+
+    result: dict[str, object] = {}
+    for key, tag in (
+        ("sampleName", "SampleName"),
+        ("sampleType", "SampleType"),
+        ("method", "AcqMethodFileName"),
+        ("injectionVolume", "InjectorVolume"),
+        ("vial", "Vial"),
+        ("platePosition", "PlatePosition"),
+        ("dilution", "Dilution"),
+    ):
+        value = _text(element.find(tag))
+        if value is not None:
+            result[key] = value
+    return result
 
 
 def _directory_size_mb(path: Path) -> float:
@@ -173,11 +255,84 @@ def _iso_time(timestamp: float) -> str:
     )
 
 
+def _build_acquisition(
+    *,
+    contents: dict[str, object],
+    devices: list[dict[str, object]],
+    sample_fields: dict[str, str],
+    sequence: dict[str, object],
+) -> dict[str, object]:
+    """把旁挂 XML 的字段归并成一个 ``acquisition`` 块（缺的键不出现）。"""
+
+    acquisition: dict[str, object] = {"source": "agilent-d", "vendor": "Agilent"}
+    provenance: dict[str, str] = {}
+
+    primary = next((item for item in devices if item.get("role") == "ms"), None)
+    if primary is None and len(devices) == 1:
+        primary = devices[0]
+
+    model = (primary or {}).get("name") or contents.get("instrument")
+    if model:
+        acquisition["instrumentModel"] = model
+        provenance["instrumentModel"] = (
+            "devices.xml" if (primary or {}).get("name") else "contents.xml"
+        )
+
+    if primary:
+        for field, key in (
+            ("instrumentSerial", "serial"),
+            ("firmware", "firmware"),
+        ):
+            value = primary.get(key)
+            if value:
+                acquisition[field] = value
+                provenance[field] = "devices.xml"
+
+    if devices:
+        acquisition["devices"] = devices
+        provenance["devices"] = "devices.xml"
+
+    software = contents.get("softwareVersion")
+    if software:
+        acquisition["software"] = [{"name": str(software)}]
+        provenance["software"] = "contents.xml"
+
+    acquired = contents.get("acquiredTime")
+    if acquired:
+        acquisition["acquiredAt"] = acquired
+        provenance["acquiredAt"] = "contents.xml"
+
+    sample: dict[str, object] = {}
+    sample_source = "sample_info.xml"
+    name = sample_fields.get("Sample Name")
+    if not name and sequence.get("sampleName"):
+        name = str(sequence["sampleName"])
+        sample_source = "sequence.xml"
+    if name:
+        sample["name"] = name
+    if sample_fields.get("Sample Position"):
+        sample["position"] = sample_fields["Sample Position"]
+    if sample_fields.get("OperatorName"):
+        sample["operator"] = sample_fields["OperatorName"]
+    if sequence.get("injectionVolume"):
+        sample["injectionVolume"] = sequence["injectionVolume"]
+    if sequence.get("sampleType"):
+        sample["sampleType"] = sequence["sampleType"]
+    if sample:
+        acquisition["sample"] = sample
+        provenance["sample"] = sample_source
+
+    if provenance:
+        acquisition["provenance"] = provenance
+    return acquisition
+
+
 def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
     """读取一个安捷伦 ``.d`` 目录的元数据。
 
     :param d_directory: ``.d`` 目录路径。
-    :returns: 可直接 JSON 序列化的元数据字典。
+    :returns: 可直接 JSON 序列化的元数据字典。原有平铺键（``scans`` / ``instrument`` /
+        ``sample`` …）保持不动，另加 ``acquisition`` 与 ``sampleFields``。
     :raises MsError: 路径不存在、不是目录，或缺少 ``AcqData``。
     """
 
@@ -198,14 +353,22 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
         )
 
     warnings: list[str] = []
-    segments = _read_time_segments(acq_data)
+    segments, irm_status = _read_time_segments(acq_data)
     contents = _read_contents(acq_data)
-    sample_fields = _read_sample_info(acq_data)
+    sample_fields = _read_sample_fields(acq_data)
+    devices = _read_devices(acq_data)
+    sequence = _read_sequence(acq_data)
 
     if not segments:
         warnings.append("MSTS.xml 缺失或不可解析，无法从文件本身获得扫描数。")
     if not contents:
         warnings.append("Contents.xml 缺失或不可解析，采集状态未知。")
+    if contents and not contents.get("hasTotalRunDuration"):
+        # v3 文件没有这个元素。**不拿 RT 跨度顶替**：那是扫描覆盖范围，不是采集时长。
+        warnings.append(
+            "本文件的 Contents.xml 是 v3 格式，没有 TotalRunDuration 元素，"
+            "因此不给 runDurationS；保留时间跨度（rtStartMin..rtEndMin）不是采集时长。"
+        )
 
     total_scans = None
     if segments:
@@ -239,6 +402,12 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
     except OSError:
         last_write = None
 
+    sample = {
+        name: sample_fields[name]
+        for name in _INTERESTING_SAMPLE_FIELDS
+        if name in sample_fields
+    }
+
     return {
         "kind": "agilent-d",
         "path": str(path.resolve()),
@@ -254,7 +423,20 @@ def read_d_metadata(d_directory: str | Path) -> dict[str, object]:
         "acquiredTime": contents.get("acquiredTime"),
         "measurementType": contents.get("measurementType"),
         "separationTechnique": contents.get("separationTechnique"),
-        "sample": sample_fields,
+        "lockedMode": contents.get("lockedMode"),
+        "medicalDevice": contents.get("medicalDevice"),
+        "irmStatus": irm_status,
+        "sample": sample,
+        "sampleFields": sample_fields,
+        # 设备清单只放在 ``acquisition`` 里：``ms_probe`` 的 ``metadataDepth=summary``
+        # 会把 ``acquisition.devices`` 换成计数，顶层再留一份完整清单会让"摘要"名不副实。
+        "sequence": sequence,
+        "acquisition": _build_acquisition(
+            contents=contents,
+            devices=devices,
+            sample_fields=sample_fields,
+            sequence=sequence,
+        ),
         "hasProfileData": has_profile,
         "hasPeakData": has_peak,
         "sizeMb": _directory_size_mb(path),

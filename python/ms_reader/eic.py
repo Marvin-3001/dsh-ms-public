@@ -234,7 +234,7 @@ def _compute_curve(
     for position, index in enumerate(points.tolist()):
         # 走模块属性而不是本地名：这样读谱只有一个补丁点
         # （`ms_reader.mzml_reader.read_spectrum_by_index`），测试与将来的调用方都只需记住一个。
-        mz_values, intensity_values, _, _ = mzml_reader.read_spectrum_by_index(
+        mz_values, intensity_values, _, _, _ = mzml_reader.read_spectrum_by_index(
             handle, int(index)
         )
         finite = np.isfinite(mz_values) & np.isfinite(intensity_values)

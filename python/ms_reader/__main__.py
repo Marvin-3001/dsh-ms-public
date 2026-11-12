@@ -134,6 +134,17 @@ def build_parser() -> argparse.ArgumentParser:
     probe = subparsers.add_parser("probe", help="读元数据，不转换")
     _add_common(probe)
     probe.add_argument("--shallow", action="store_true", help="mzML 只做浅层概况")
+    probe.add_argument(
+        "--metadata-depth",
+        choices=("summary", "full"),
+        default="summary",
+        help="acquisition 的展开程度：summary（默认）只给常用字段与计数，full 展开设备与样品字段",
+    )
+    probe.add_argument(
+        "--levels",
+        action="store_true",
+        help="额外给出逐级谱数（Thermo 会多跑一次 spectrum_table，数秒）",
+    )
     probe.add_argument("--msconvert-path", default=None)
 
     convert = subparsers.add_parser("convert", help="厂商原始数据转 mzML")
@@ -246,6 +257,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 args.source,
                 output_dir=args.output_dir,
                 deep=not args.shallow,
+                metadata_depth=args.metadata_depth,
+                levels=args.levels,
                 msconvert_path=args.msconvert_path,
             )
 

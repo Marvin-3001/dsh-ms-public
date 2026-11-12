@@ -12,6 +12,75 @@ from _fixtures import make_fake_d
 from ms_reader.d_metadata import read_d_metadata
 from ms_reader.errors import MsError
 
+#: ``Devices.xml`` 的外壳；设备项由下面三个常量拼出来。
+_DEVICES = """<?xml version="1.0" encoding="utf-8"?>
+<Devices>
+  <Version>1</Version>
+  {devices}
+</Devices>
+"""
+
+_DEVICE_MS = """  <Device DeviceID="1">
+    <Name>SingleQuadrupole</Name>
+    <DriverVersion>1.0.0.0</DriverVersion>
+    <FirmwareVersion>1.2.3</FirmwareVersion>
+    <ModelNumber>M1000</ModelNumber>
+    <SerialNumber>SN0000000</SerialNumber>
+    <Type>2</Type>
+  </Device>"""
+
+_DEVICE_PUMP = """  <Device DeviceID="1011">
+    <Name>BinPump</Name>
+    <ModelNumber>G7112B</ModelNumber>
+    <SerialNumber>SN0000001</SerialNumber>
+    <Type>31</Type>
+  </Device>"""
+
+_DEVICE_TCC = """  <Device DeviceID="1012">
+    <Name>TCC</Name>
+    <ModelNumber>G7116A</ModelNumber>
+    <SerialNumber>SN0000002</SerialNumber>
+    <Type>40</Type>
+  </Device>"""
+
+#: 真实文件里的字段名（``InstrumentName`` / ``OperatorName``），外加两个白名单外的字段。
+_REAL_SAMPLE_INFO = """<?xml version="1.0"?>
+<SampleInfo>
+  <Field><Name>Sample Name</Name><Value>sample</Value></Field>
+  <Field><Name>Sample Position</Name><Value>P1-A1</Value></Field>
+  <Field><Name>InstrumentName</Name><Value>5977</Value></Field>
+  <Field><Name>OperatorName</Name><Value>operator</Value></Field>
+  <Field><Name>Inj Vol (ul)</Name><Value>2</Value></Field>
+  <Field><Name>Dilution</Name><Value>1</Value></Field>
+</SampleInfo>
+"""
+
+#: ``Contents.xml`` v3：没有 ``TotalRunDuration``，也没有 ``MedicalDevice``。
+_CONTENTS_V3 = """<?xml version="1.0" encoding="utf-8"?>
+<Contents>
+  <Version>3</Version>
+  <AcquiredTime>2000-01-01T00:00:00.0000000+00:00</AcquiredTime>
+  <AcqStatus>2</AcqStatus>
+  <InstrumentName>5977</InstrumentName>
+  <LockedMode>0</LockedMode>
+  <MeasurementType>2</MeasurementType>
+  <SeparationTechnique>2</SeparationTechnique>
+  <AcqSoftwareVersion>MassHunter GC/MS Acquisition 10.1.49</AcqSoftwareVersion>
+</Contents>
+"""
+
+_SEQUENCE = """<?xml version="1.0"?>
+<SequenceTableDataSet>
+  <Sequence>
+    <SampleName>sample</SampleName>
+    <AcqMethodFileName>method.m</AcqMethodFileName>
+    <InjectorVolume>2</InjectorVolume>
+    <SampleType>Sample</SampleType>
+    <Vial>1</Vial>
+  </Sequence>
+</SequenceTableDataSet>
+"""
+
 
 class DMetadataTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -119,6 +188,80 @@ class DMetadataTests(unittest.TestCase):
 
         self.assertFalse(metadata["hasProfileData"])
         self.assertTrue(any("MSProfile.bin" in item for item in metadata["warnings"]))
+
+    def test_devices_give_serial_firmware_and_the_instrument_model(self) -> None:
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "Devices.xml").write_text(
+            _DEVICES.format(devices=_DEVICE_MS), encoding="utf-8"
+        )
+
+        acquisition = read_d_metadata(d_dir)["acquisition"]
+
+        self.assertEqual(acquisition["instrumentModel"], "SingleQuadrupole")
+        self.assertEqual(acquisition["instrumentSerial"], "SN0000000")
+        self.assertEqual(acquisition["firmware"], "1.2.3")
+        self.assertEqual(acquisition["devices"][0]["role"], "ms")
+        self.assertEqual(acquisition["provenance"]["instrumentSerial"], "devices.xml")
+
+    def test_a_qtof_devices_file_lists_the_lc_stack_too(self) -> None:
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "Devices.xml").write_text(
+            _DEVICES.format(devices=_DEVICE_MS + _DEVICE_PUMP + _DEVICE_TCC),
+            encoding="utf-8",
+        )
+
+        devices = read_d_metadata(d_dir)["acquisition"]["devices"]
+
+        self.assertEqual(len(devices), 3)
+        self.assertEqual([item["role"] for item in devices], ["ms", "auxiliary", "auxiliary"])
+        self.assertEqual(devices[1]["name"], "BinPump")
+
+    def test_sample_fields_are_all_kept_and_the_real_names_now_match(self) -> None:
+        # 白名单原先写 Instrument Name / Operator，而安捷伦写 InstrumentName / OperatorName：
+        # 那两条永远匹配不上，机型与操作员静默丢失。
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "sample_info.xml").write_text(
+            _REAL_SAMPLE_INFO, encoding="utf-8"
+        )
+
+        metadata = read_d_metadata(d_dir)
+
+        self.assertIn("OperatorName", metadata["sampleFields"])
+        self.assertEqual(metadata["sample"]["OperatorName"], "operator")
+        self.assertEqual(metadata["sample"]["InstrumentName"], "5977")
+        self.assertEqual(metadata["acquisition"]["sample"]["operator"], "operator")
+
+    def test_a_v3_contents_file_has_no_duration_and_says_why(self) -> None:
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "Contents.xml").write_text(
+            _CONTENTS_V3, encoding="utf-8"
+        )
+
+        metadata = read_d_metadata(d_dir)
+
+        self.assertIsNone(metadata["runDurationS"])
+        self.assertTrue(
+            any("TotalRunDuration" in item for item in metadata["warnings"]),
+            metadata["warnings"],
+        )
+
+    def test_locked_mode_is_reported(self) -> None:
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "Contents.xml").write_text(
+            _CONTENTS_V3.replace("<LockedMode>0</LockedMode>", "<LockedMode>-1</LockedMode>"),
+            encoding="utf-8",
+        )
+
+        self.assertTrue(read_d_metadata(d_dir)["lockedMode"])
+
+    def test_sequence_supplies_the_injection_volume_and_sample_type(self) -> None:
+        d_dir = make_fake_d(self.root)
+        (d_dir / "AcqData" / "sequence.xml").write_text(_SEQUENCE, encoding="utf-8")
+
+        sample = read_d_metadata(d_dir)["acquisition"]["sample"]
+
+        self.assertEqual(sample["injectionVolume"], "2")
+        self.assertEqual(sample["sampleType"], "Sample")
 
 
 if __name__ == "__main__":

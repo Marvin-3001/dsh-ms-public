@@ -206,7 +206,7 @@ class SelectScanTests(unittest.TestCase):
         totals = {0: 10.0, 1: 99.0, 2: 50.0, 3: 5.0}
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([totals[index]]), 1, None
+            return np.array([100.0]), np.array([totals[index]]), 1, None, None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             indices, _ = select_scan(handle, 1.005, mode="apex", window_min=0.05)
@@ -238,13 +238,14 @@ class SelectScanTests(unittest.TestCase):
 class SpectrumAtTests(unittest.TestCase):
     def _spectrum(
         self, _handle: MzmlHandle, index: int
-    ) -> tuple[np.ndarray, np.ndarray, int, None]:
+    ) -> tuple[np.ndarray, np.ndarray, int, None, None]:
         if index == 0:
-            return np.asarray([]), np.asarray([]), 1, None
+            return np.asarray([]), np.asarray([]), 1, None, None
         return (
             np.array([120.0, 150.0, 200.0, 480.0]),
             np.array([10.0, 40.0, 5.0, 1.0]),
             1,
+            None,
             None,
         )
 
@@ -296,7 +297,7 @@ class SpectrumAtTests(unittest.TestCase):
         handle = make_handle((1.0, 1.01, 1.02))
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([float(index + 1)]), 1, None
+            return np.array([100.0]), np.array([float(index + 1)]), 1, None, None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             raw = spectrum_at(handle, 1.01, mode="window", window_min=0.02)
@@ -326,7 +327,7 @@ class ScanOverviewTests(unittest.TestCase):
 
         def fake_read(_handle, index):
             sizes = [0, 2, 5]
-            return np.arange(sizes[index], dtype=float), np.ones(sizes[index]), 1, None
+            return np.arange(sizes[index], dtype=float), np.ones(sizes[index]), 1, None, None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             overview = scan_overview(handle)
@@ -340,7 +341,7 @@ class ScanOverviewTests(unittest.TestCase):
         handle = make_handle(tuple(float(i) for i in range(10)))
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([1.0]), 1, None
+            return np.array([100.0]), np.array([1.0]), 1, None, None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             overview = scan_overview(handle, stride=5)
@@ -485,7 +486,7 @@ class PrecursorTests(unittest.TestCase):
         ]
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([1.0]), 1, precursors[index]
+            return np.array([100.0]), np.array([1.0]), 1, precursors[index], None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             raw = spectrum_at(handle, 1.01, mode="window", window_min=0.02)
@@ -498,7 +499,7 @@ class PrecursorTests(unittest.TestCase):
         same = {"mz": 144.982498168945, "charge": 1}
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([1.0]), 1, dict(same)
+            return np.array([100.0]), np.array([1.0]), 1, dict(same), None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             raw = spectrum_at(handle, 1.01, mode="window", window_min=0.02)
@@ -511,7 +512,7 @@ class PrecursorTests(unittest.TestCase):
 
         with patch(
             "ms_reader.mzml_reader.read_spectrum_by_index",
-            return_value=(np.array([120.0]), np.array([10.0]), 2, precursor),
+            return_value=(np.array([120.0]), np.array([10.0]), 2, precursor, None),
         ):
             raw = spectrum_at(handle, 2.0, mode="nearest")
 
@@ -522,7 +523,7 @@ class PrecursorTests(unittest.TestCase):
         precursor = {"mz": 144.982498168945, "charge": 1}
 
         def fake_read(_handle, index):
-            return np.array([100.0]), np.array([1.0]), 2, (precursor if index == 0 else None)
+            return np.array([100.0]), np.array([1.0]), 2, (precursor if index == 0 else None), None
 
         with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
             overview = scan_overview(handle)

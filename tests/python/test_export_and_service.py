@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 import _bootstrap  # noqa: F401
-from _fixtures import make_fake_d
+from _fixtures import make_fake_d, make_mzml
 
 from ms_reader.eic import rt_axis_digest
 from ms_reader.errors import MsError
@@ -145,20 +145,21 @@ class ExportTests(unittest.TestCase):
             path = write_scans_csv(Path(tmp) / "scans.csv", records)
             header, rows = read_csv(path)
 
-        # 列**恒定**为 12：不做"纯 MS1 数据就用 5 列"的自适应，否则消费者无法只写一个解析器。
+        # 列**恒定**为 16：不做"纯 MS1 数据就用 5 列"的自适应，否则消费者无法只写一个解析器。
         self.assertEqual(
             header,
             [
                 "scanIndex", "retentionTimeMin", "msLevel", "peakCount", "tic",
                 "precursorMz", "precursorCharge", "precursorIntensity",
                 "collisionEnergy", "polarity", "basePeakMz", "transitionId",
+                "filterString", "ionInjectionTime", "resolvingPower", "scanWindow",
             ],
         )
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1][3], "0")
-        # 没有母离子信息、也没有过渡身份 → 7 个空单元格。
+        # 没有母离子信息、没有过渡身份、也没有扫描条件 → 11 个空单元格。
         # 空表示"没有这项信息"，不是 0。
-        self.assertEqual(rows[0][5:], ["", "", "", "", "", "", ""])
+        self.assertEqual(rows[0][5:], [""] * 11)
 
     def test_scans_csv_writes_the_precursor_columns_when_present(self) -> None:
         records = [
@@ -318,6 +319,16 @@ class PathTests(unittest.TestCase):
 
 
 class ProbeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # 合成的 .d 只有旁挂 XML，msaccess metadata 必然失败。这些用例只关心 probe
+        # 自己的组装与缓存判断，因此把外部工具挡掉（等价于"这台机器没装 msaccess"）。
+        patcher = patch(
+            "ms_reader.service.read_msaccess_metadata",
+            side_effect=MsError("MSCONVERT_NOT_FOUND", "test"),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_probe_on_a_d_directory_reports_cached_mzml_and_output_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -380,8 +391,7 @@ class ProbeTests(unittest.TestCase):
 
         self.assertEqual(caught.exception.code, "PATH_NOT_FOUND")
 
-    def test_probe_reports_a_usable_conversion_without_warning(self) -> None:
-        # 本机的常态（标准安装目录命中、不在 PATH 上）：结果里说明来源，
+    def test_probe_reports_a_usable_conversion_without_warning(self) -> None:        # 本机的常态（标准安装目录命中、不在 PATH 上）：结果里说明来源，
         # 但不追加 warning——每次探针都喊一句会变成噪音。
         location = MSConvertLocation(
             STATUS_FOUND_IN_INSTALL_DIR,
@@ -420,6 +430,65 @@ class ProbeTests(unittest.TestCase):
             result["warnings"],
         )
 
+    def test_probe_rejects_an_unknown_metadata_depth(self) -> None:
+        with self.assertRaises(MsError) as caught:
+            MsService().probe("x.d", metadata_depth="everything")
+
+        self.assertEqual(caught.exception.code, "BAD_METADATA_DEPTH")
+
+    def _devices(self, root: Path) -> Path:
+        d_dir = make_fake_d(root, scans=87)
+        (d_dir / "AcqData" / "Devices.xml").write_text(
+            '<?xml version="1.0"?><Devices>'
+            "<Device DeviceID=\"1\"><Name>SingleQuadrupole</Name>"
+            "<ModelNumber>M1000</ModelNumber><SerialNumber>SN0000000</SerialNumber>"
+            "<FirmwareVersion>1.2.3</FirmwareVersion></Device>"
+            "</Devices>",
+            encoding="utf-8",
+        )
+        return d_dir
+
+    def test_probe_summary_counts_devices_and_full_expands_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = self._devices(root)
+
+            summary = MsService().probe(d_dir, output_dir=root / "out")
+            full = MsService().probe(
+                d_dir, output_dir=root / "out", metadata_depth="full"
+            )
+
+        # summary：设备清单不收，只报数量；来源改记到 devicesCount 上。
+        self.assertNotIn("devices", summary["acquisition"])
+        self.assertEqual(summary["acquisition"]["devicesCount"], 1)
+        self.assertNotIn("sampleFields", summary)
+        self.assertGreater(summary["sampleFieldCount"], 0)
+        # full：设备清单与全部样品字段都展开。
+        self.assertEqual(full["acquisition"]["devices"][0]["name"], "SingleQuadrupole")
+        self.assertEqual(
+            full["acquisition"]["instrumentSerial"], "SN0000000"
+        )
+        self.assertIn("Sample Name", full["sampleFields"])
+
+    def test_probe_levels_on_mzml_reports_per_level_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = make_mzml(
+                root / "sample.mzML",
+                spectra=[
+                    {"rt": 1.0, "ms_level": 1, "peaks": [(100.0, 10.0)]},
+                    {"rt": 2.0, "ms_level": 2, "peaks": [(94.0, 5.0)], "precursor": {"mz": 136.0}},
+                    {"rt": 3.0, "ms_level": 2, "peaks": [(94.0, 6.0)], "precursor": {"mz": 136.0}},
+                ],
+            )
+            service = MsService()
+            try:
+                result = service.probe(path, levels=True)
+            finally:
+                service.close()
+
+        self.assertEqual(result["spectrumCounts"], {"ms1": 1, "ms2": 2, "total": 3})
+
 
 class TicServiceTests(unittest.TestCase):
     def test_tic_writes_a_csv_and_summarizes_the_apex(self) -> None:
@@ -447,7 +516,7 @@ class TicServiceTests(unittest.TestCase):
             handle = make_handle(mzml, (1.0, 2.0), (10.0, 20.0))
 
             def fake_read(_handle, index):
-                return np.array([100.0]), np.array([1000.0]), 1, None
+                return np.array([100.0]), np.array([1000.0]), 1, None, None
 
             with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
                 result = MsService(cache=FakeCache(handle)).tic(mzml, output_dir=root / "out")
@@ -485,7 +554,7 @@ class SpectrumServiceTests(unittest.TestCase):
 
             with patch(
                 "ms_reader.mzml_reader.read_spectrum_by_index",
-                return_value=(mz, intensity, 1, None),
+                return_value=(mz, intensity, 1, None, None),
             ):
                 result = service.spectrum(
                     mzml, retention_time=1.0, output_dir=root / "out", top_n=5
@@ -508,7 +577,7 @@ class SpectrumServiceTests(unittest.TestCase):
 
             with patch(
                 "ms_reader.mzml_reader.read_spectrum_by_index",
-                return_value=(mz, intensity, 1, None),
+                return_value=(mz, intensity, 1, None, None),
             ):
                 result = service.spectrum(
                     mzml, retention_time=1.0, output_dir=root / "out", max_inline_peaks=10
@@ -527,7 +596,7 @@ class SpectrumServiceTests(unittest.TestCase):
 
             with patch(
                 "ms_reader.mzml_reader.read_spectrum_by_index",
-                return_value=(mz, intensity, 1, None),
+                return_value=(mz, intensity, 1, None, None),
             ):
                 result = service.spectrum(
                     mzml,
@@ -556,7 +625,7 @@ class ScansServiceTests(unittest.TestCase):
             service = MsService(cache=FakeCache(handle))
 
             def fake_read(_handle, index):
-                return np.array([100.0, 200.0]), np.array([1.0, 2.0]), 1, None
+                return np.array([100.0, 200.0]), np.array([1.0, 2.0]), 1, None, None
 
             with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
                 result = service.scans(
@@ -579,7 +648,7 @@ class ScansServiceTests(unittest.TestCase):
             service = MsService(cache=FakeCache(handle))
 
             def fake_read(_handle, index):
-                return np.array([100.0]), np.array([1.0]), 1, None
+                return np.array([100.0]), np.array([1.0]), 1, None, None
 
             with patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read):
                 result = service.scans(mzml, output_dir=root / "out", max_records_inline=50)
@@ -613,6 +682,7 @@ class ScansServiceTests(unittest.TestCase):
                         np.array([1.0]),
                         1,
                         None,
+                        None,
                     ),
                 ):
                     result = service.scans(mzml, output_dir=root / "out")
@@ -640,6 +710,7 @@ class ScansServiceTests(unittest.TestCase):
                         np.array([1.0]),
                         1,
                         None,
+                        None,
                     ),
                 ):
                     result = service.scans(mzml, output_dir=root / "out")
@@ -663,6 +734,7 @@ class ScansServiceTests(unittest.TestCase):
                     np.array([1.0]),
                     1,
                     None,
+                    None,
                 ),
             ):
                 result = service.scans(mzml, output_dir=root / "out")
@@ -684,7 +756,7 @@ class DerivedCsvIdentityTests(unittest.TestCase):
 
     @staticmethod
     def _peaks(mz: tuple[float, ...], intensity: tuple[float, ...]):
-        return np.asarray(mz), np.asarray(intensity), 1, None
+        return np.asarray(mz), np.asarray(intensity), 1, None, None
 
     def test_two_modes_at_one_rt_write_two_files(self) -> None:
         # 实测过的原始缺陷：apex / nearest / 筛空 三次调用返回同一个 csvPath，
@@ -881,11 +953,12 @@ class EicServiceTests(unittest.TestCase):
             peaks = rows[int(index)]
             if not peaks:
                 empty = np.asarray([], dtype=float)
-                return empty, empty, 1, None
+                return empty, empty, 1, None, None
             return (
                 np.asarray([peak[0] for peak in peaks], dtype=float),
                 np.asarray([peak[1] for peak in peaks], dtype=float),
                 1,
+                None,
                 None,
             )
 

@@ -68,10 +68,10 @@ def patch_spectra(spectra: list[list[tuple[float, float]]]):
         peaks = spectra[int(index)]
         if not peaks:
             empty = np.asarray([], dtype=float)
-            return empty, empty, 1, None
+            return empty, empty, 1, None, None
         mz = np.asarray([peak[0] for peak in peaks], dtype=float)
         intensity = np.asarray([peak[1] for peak in peaks], dtype=float)
-        return mz, intensity, 1, None
+        return mz, intensity, 1, None, None
 
     return patch("ms_reader.mzml_reader.read_spectrum_by_index", side_effect=fake_read)
 

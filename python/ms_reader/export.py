@@ -259,10 +259,26 @@ def write_spectrum_csv(
     )
 
 
+def _scan_window_text(window: object) -> str | None:
+    """把 ``{"lowerLimit": …, "upperLimit": …}`` 压成一个单元格文本。
+
+    CSV 的一个单元格放不下一对数值，而拆成两列会改变列数契约。
+    这里写成 ``lower-upper``，缺一端就只写另一端；**没有窗口时返回 None**（空单元格）。
+    """
+
+    if not isinstance(window, dict):
+        return None
+    low = window.get("lowerLimit")
+    high = window.get("upperLimit")
+    if low is None and high is None:
+        return None
+    return f"{'' if low is None else format(float(low), '.6g')}-{'' if high is None else format(float(high), '.6g')}"
+
+
 def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> str:
     """写出逐扫描点概览。
 
-    列**恒定为这 12 列**（不做"纯 MS1 数据就用 5 列"的自适应——一个工具两种表头会让
+    列**恒定为这 16 列**（不做"纯 MS1 数据就用 5 列"的自适应——一个工具两种表头会让
     消费者无法只写一个解析器）。母离子那 5 列来自 ``record["precursor"]``：
 
     * 该键不存在（MS1 / EI 没有母离子，或文件没记录）→ 写**空单元格**。
@@ -278,6 +294,10 @@ def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> s
       MS2、且 Q1 与碰撞能量都记录在文件里"时才有；其余留空。它是从峰表推出的**形状**，
       不是方法表里的 transition，且只有 6 位有效数字——去重/连接请用
       ``(precursorMz, basePeakMz, collisionEnergy)`` 三列数值。
+
+    末尾 4 列是**扫描条件**（来自 ``record["scan"]``），同样缺项写空单元格：
+    ``filterString``（Thermo 的仪器过滤串）、``ionInjectionTime``（毫秒）、
+    ``resolvingPower``、``scanWindow``（``lower-upper``，缺一端就只写一端）。
     """
 
     header = (
@@ -293,12 +313,19 @@ def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> s
         "polarity",
         "basePeakMz",
         "transitionId",
+        "filterString",
+        "ionInjectionTime",
+        "resolvingPower",
+        "scanWindow",
     )
     rows = []
     for record in records:
         precursor = record.get("precursor") or {}
         if not isinstance(precursor, dict):
             precursor = {}
+        scan = record.get("scan") or {}
+        if not isinstance(scan, dict):
+            scan = {}
         rows.append(
             (
                 record["scanIndex"],
@@ -313,14 +340,18 @@ def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> s
                 precursor.get("polarity"),
                 record.get("basePeakMz"),
                 record.get("transitionId"),
+                scan.get("filterString"),
+                scan.get("ionInjectionTime"),
+                scan.get("resolvingPower"),
+                _scan_window_text(scan.get("scanWindow")),
             )
         )
     return write_rows_csv(
         path,
         header,
         rows,
-        # 逐列对齐表头：scanIndex / msLevel / peakCount / charge / polarity / transitionId
-        # 不是浮点列。
+        # 逐列对齐表头：scanIndex / msLevel / peakCount / charge / polarity / transitionId /
+        # filterString / scanWindow 不是浮点列。
         float_formats=(
             None,
             RETENTION_TIME_FORMAT,
@@ -333,6 +364,10 @@ def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> s
             INTENSITY_FORMAT,
             None,
             MZ_FORMAT,
+            None,
+            None,
+            INTENSITY_FORMAT,
+            INTENSITY_FORMAT,
             None,
         ),
     )

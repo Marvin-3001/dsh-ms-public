@@ -32,6 +32,7 @@ from .export import (
     write_tic_csv,
 )
 from .formats import detect_source_format, is_mzml_input, unsupported_message
+from .mzml_metadata import read_mzml_metadata
 from .mzml_reader import (
     MzmlCache,
     compare_tic_sources,
@@ -41,7 +42,8 @@ from .mzml_reader import (
     summarize_mzml,
     tic_curve,
 )
-from .msaccess import read_run_summary
+from .msaccess import read_metadata as read_msaccess_metadata
+from .msaccess import read_run_summary, read_spectrum_table
 from .paths import derived_dir, ensure_dir, resolve_output_dir, safe_name
 from .proteowizard import conversion_warning, describe_conversion, locate_msconvert
 
@@ -66,6 +68,147 @@ DEFAULT_CHROMATOGRAM_TOP_N = 5
 #: 厂商摘要里"没有 MS1 谱、时间轴也是 0–0"时给出的采集模式标注。
 #: 措辞里带 ``(no MS1 recorded)``：这是一条**推断**，不是厂商字段，不能读成"这就是 MRM"。
 MRM_ACQUISITION_MODE = "SRM/MRM (no MS1 recorded)"
+
+#: ``ms_probe`` 的元数据深度。``summary`` 是默认：只给常用字段与计数；
+#: ``full`` 才展开设备清单与全部样品字段（两者都仍然有上限）。
+METADATA_DEPTHS = ("summary", "full")
+DEFAULT_METADATA_DEPTH = "summary"
+
+#: 一次内联回传的元数据条目上限。工具返回值有 7000 字符的渲染上限，
+#: 而设备/源文件/样品字段在真实数据上可以分别到 3/8/30 条。
+MAX_DEVICES = 8
+MAX_SOURCE_FILES = 8
+MAX_SAMPLE_FIELDS = 20
+MAX_SOFTWARE = 6
+MAX_PROCESSING = 6
+
+
+def _bounded(items: list[object], limit: int) -> tuple[list[object], int]:
+    """截断到 ``limit`` 条，并返回被省略的条数（0 表示没有省略）。"""
+
+    if len(items) <= limit:
+        return list(items), 0
+    return list(items[:limit]), len(items) - limit
+
+
+def _merge_fields(base: dict[str, object], extra: dict[str, object]) -> dict[str, object]:
+    """把 ``extra`` 的字段并进 ``base``；**``base`` 已有的键不覆盖**。
+
+    多源命中时先到先得，并把每个字段的来源写进 ``provenance``——这样报告里
+    "这个机型是 Devices.xml 写的还是 msaccess 给的"永远答得出来。
+    """
+
+    provenance = dict(base.get("provenance") or {})
+    extra_provenance = dict(extra.get("provenance") or {})
+    for key, value in extra.items():
+        if key in ("provenance", "elapsedS") or value in (None, "", [], {}):
+            continue
+        if key not in base or base[key] in (None, "", [], {}):
+            base[key] = value
+            if key in extra_provenance:
+                provenance[key] = extra_provenance[key]
+        elif isinstance(base[key], dict) and isinstance(value, dict):
+            merged = dict(base[key])
+            for sub, sub_value in value.items():
+                if sub not in merged:
+                    merged[sub] = sub_value
+                    if key in extra_provenance:
+                        provenance[key] = extra_provenance[key]
+            base[key] = merged
+    if provenance:
+        base["provenance"] = provenance
+    return base
+
+
+def _msaccess_fragment(parsed: dict[str, object]) -> dict[str, object]:
+    """把 :func:`ms_reader.msaccess.parse_metadata` 的结果转成 ``acquisition`` 字段。"""
+
+    fragment = {
+        key: value
+        for key, value in parsed.items()
+        if key not in ("provenance", "elapsedS", "sampleName")
+    }
+    provenance = dict(parsed.get("provenance") or {})
+    provenance.pop("sampleName", None)
+    name = parsed.get("sampleName")
+    if name:
+        fragment["sample"] = {"name": name}
+        provenance["sample"] = "msaccess:metadata"
+    fragment["provenance"] = provenance
+    return fragment
+
+
+def _finish_acquisition(
+    result: dict[str, object], depth: str
+) -> dict[str, object]:
+    """按深度裁剪元数据，保证回传有界；被省略的条目要**报出数量**。"""
+
+    acquisition = result.get("acquisition")
+    if not isinstance(acquisition, dict) or not acquisition:
+        return result
+
+    if depth == "full":
+        devices = acquisition.get("devices")
+        if isinstance(devices, list):
+            kept, omitted = _bounded(devices, MAX_DEVICES)
+            acquisition["devices"] = kept
+            if omitted:
+                acquisition["devicesOmitted"] = omitted
+        source_files = acquisition.get("sourceFiles")
+        if isinstance(source_files, list):
+            kept, omitted = _bounded(source_files, MAX_SOURCE_FILES)
+            acquisition["sourceFiles"] = kept
+            if omitted:
+                acquisition["sourceFilesOmitted"] = omitted
+        software = acquisition.get("software")
+        if isinstance(software, list):
+            kept, omitted = _bounded(software, MAX_SOFTWARE)
+            acquisition["software"] = kept
+            if omitted:
+                acquisition["softwareOmitted"] = omitted
+        processing = acquisition.get("dataProcessing")
+        if isinstance(processing, list):
+            kept, omitted = _bounded(processing, MAX_PROCESSING)
+            acquisition["dataProcessing"] = kept
+            if omitted:
+                acquisition["dataProcessingOmitted"] = omitted
+        fields = result.get("sampleFields")
+        if isinstance(fields, dict):
+            kept, omitted = _bounded(list(fields.items()), MAX_SAMPLE_FIELDS)
+            result["sampleFields"] = dict(kept)
+            if omitted:
+                result["sampleFieldsOmitted"] = omitted
+        return result
+
+    for key in ("devices", "sourceFiles"):
+        values = acquisition.pop(key, None)
+        if isinstance(values, list):
+            acquisition[f"{key}Count"] = len(values)
+            provenance = acquisition.get("provenance")
+            if isinstance(provenance, dict) and key in provenance:
+                provenance[f"{key}Count"] = provenance.pop(key)
+    software = acquisition.get("software")
+    if isinstance(software, list):
+        acquisition["software"] = software[:3]
+    processing = acquisition.get("dataProcessing")
+    if isinstance(processing, list):
+        processing = processing[:MAX_PROCESSING]
+        acquisition["dataProcessing"] = processing
+    fields = result.pop("sampleFields", None)
+    if isinstance(fields, dict):
+        result["sampleFieldCount"] = len(fields)
+    return result
+
+
+def _level_counts(levels: list[int]) -> dict[str, int]:
+    """把逐谱 ms level 列表汇总成 ``{"ms1": n, "ms2": m, "total": t}``。"""
+
+    counts: dict[str, int] = {}
+    for level in levels:
+        key = f"ms{int(level)}"
+        counts[key] = counts.get(key, 0) + 1
+    counts["total"] = len(levels)
+    return counts
 
 
 def _canonical(value: object) -> object:
@@ -202,19 +345,33 @@ class MsService:
         *,
         output_dir: str | Path | None = None,
         deep: bool = True,
+        metadata_depth: str = DEFAULT_METADATA_DEPTH,
+        levels: bool = False,
         msconvert_path: str | Path | None = None,
         timeout_s: float | None = None,
     ) -> dict[str, object]:
         """不转换就回答「这个文件里有什么」。
 
-        安捷伦 ``.d`` 走文件自带 XML（瞬时、零依赖）；Thermo ``.raw`` 走
-        ``msaccess run_summary``（要起子进程，但能拿到机型/序列号/MS1 数/RT 范围）；
-        mzML 则打开并给出谱图数、RT 范围与峰数概况。
+        安捷伦 ``.d`` 走文件自带 XML（瞬时、零依赖），再加一次
+        ``msaccess metadata``（msaccess 在时）补电离/分析器；
+        Thermo ``.raw`` 走 ``msaccess run_summary`` + ``msaccess metadata``；
+        mzML 读文件头（机型/序列号/电离/分析器/软件/样品/时间戳）+ 谱图概况。
 
         厂商原始数据的结果里还有 ``conversion``：这份数据要拿到"峰"必须转换，
         而这里直接说明此刻能不能转、用哪一份 msconvert（拿不到时不报错，只在
         ``warnings`` 里说一声）。
+
+        :param metadata_depth: ``summary``（默认，常用字段 + 计数）或 ``full``
+            （展开设备清单与全部样品字段，仍有上限）。
+        :param levels: 为真时额外给出 ``spectrumCounts``。Thermo 走一次
+            ``spectrum_table``（实测 5.46 s），所以**默认关闭**。
         """
+
+        if metadata_depth not in METADATA_DEPTHS:
+            raise MsError(
+                "BAD_METADATA_DEPTH",
+                f"metadataDepth 只能是 {METADATA_DEPTHS} 之一，收到 {metadata_depth!r}。",
+            )
 
         source_path = Path(source).expanduser()
         if not source_path.exists():
@@ -223,21 +380,28 @@ class MsService:
         if _is_mzml(source_path):
             if not source_path.is_file():
                 raise MsError("NOT_A_FILE", f"{source_path} 不是文件。")
-            handle = self.cache.get(source_path)
-            return summarize_mzml(handle, deep=deep)
+            return self._probe_mzml(source_path, deep=deep, levels=levels, depth=metadata_depth)
 
         source_format = detect_source_format(source_path)
         if source_format.vendor == "agilent":
             metadata = read_d_metadata(source_path)
+            self._enrich_agilent(source_path, metadata, msconvert_path, timeout_s)
+            if levels:
+                # 旁挂 XML 只有总扫描数：**不假装**有逐级计数。
+                if metadata.get("scans") is not None:
+                    metadata["spectrumCounts"] = {"total": metadata.get("scans")}
         elif source_format.vendor == "thermo":
             metadata = self._thermo_metadata(
                 source_path, msconvert_path=msconvert_path, timeout_s=timeout_s
             )
+            if levels:
+                self._add_thermo_levels(
+                    source_path, metadata, msconvert_path, timeout_s
+                )
         elif source_format.vendor == "mzml":
             # 兜底：万一上面的 _is_mzml 与这里的内容判定漂移，也按 mzML 读。
             # 绝不产出"被识别为 mzML，当前不支持读取"这种自相矛盾的话。
-            handle = self.cache.get(source_path)
-            return summarize_mzml(handle, deep=deep)
+            return self._probe_mzml(source_path, deep=deep, levels=levels, depth=metadata_depth)
         else:
             raise MsError(
                 "UNSUPPORTED_INPUT",
@@ -270,7 +434,124 @@ class MsService:
             ),
         }
         metadata["outputDir"] = str(resolve_output_dir(output_dir))
-        return metadata
+        return _finish_acquisition(metadata, metadata_depth)
+
+    def _probe_mzml(
+        self, source_path: Path, *, deep: bool, levels: bool, depth: str
+    ) -> dict[str, object]:
+        """mzML 探针：谱图概况 + 文件头元数据。"""
+
+        handle = self.cache.get(source_path)
+        summary = summarize_mzml(handle, deep=deep)
+        header = read_mzml_metadata(source_path)
+        acquisition = header.get("acquisition")
+        if isinstance(acquisition, dict) and acquisition:
+            summary["acquisition"] = acquisition
+        header_warnings = list(header.get("warnings") or [])
+        if header_warnings:
+            summary["warnings"] = list(
+                dict.fromkeys(list(summary.get("warnings") or []) + header_warnings)
+            )
+        if levels:
+            summary["spectrumCounts"] = _level_counts(
+                [int(level) for level in handle.ms_levels.tolist()]
+            )
+        return _finish_acquisition(summary, depth)
+
+    def _msaccess_metadata(
+        self,
+        source_path: Path,
+        msconvert_path: str | Path | None,
+        timeout_s: float | None,
+        warnings: list[object],
+    ) -> dict[str, object] | None:
+        """尽力读一次 ``msaccess metadata``；**工具不在时不算失败**。
+
+        msaccess 与 msconvert 同一个安装包：没有它时电离/分析器对 ``.d`` 就是
+        读不到（旁挂 XML 里没有）——这条已经由 ``conversion`` 块与
+        ``analyzerHint`` 说清了，不再额外喊一句。
+        """
+
+        options: dict[str, object] = {"msaccess_path": msconvert_path}
+        if timeout_s is not None:
+            options["timeout_s"] = timeout_s
+        try:
+            return read_msaccess_metadata(source_path, **options)  # type: ignore[arg-type]
+        except MsError as error:
+            if error.code in ("MSACCESS_NOT_FOUND", "MSCONVERT_NOT_FOUND"):
+                return None
+            warnings.append(
+                f"msaccess metadata 读取失败，采集元数据可能不完整：{error.message}"
+            )
+            return None
+
+    def _enrich_agilent(
+        self,
+        source_path: Path,
+        metadata: dict[str, object],
+        msconvert_path: str | Path | None,
+        timeout_s: float | None,
+    ) -> None:
+        """给 Agilent 的 ``acquisition`` 补上 msaccess 才有的电离/分析器。"""
+
+        acquisition = metadata.get("acquisition")
+        if not isinstance(acquisition, dict):
+            return
+        parsed = self._msaccess_metadata(
+            source_path,
+            msconvert_path,
+            timeout_s,
+            metadata.setdefault("warnings", []),  # type: ignore[arg-type]
+        )
+        if parsed:
+            _merge_fields(acquisition, _msaccess_fragment(parsed))
+        if "analyzers" in acquisition:
+            return
+        # 没有 msaccess 时才用设备名给一个**标注为推断**的提示：Devices.xml 的
+        # Name（SingleQuadrupole / TandemQuadrupole / QTOF）说的是仪器类别，
+        # 不等于"分析器"这个字段，所以不写进 analyzers。
+        devices = acquisition.get("devices")
+        if not isinstance(devices, list):
+            return
+        for device in devices:
+            if isinstance(device, dict) and device.get("role") == "ms" and device.get("name"):
+                acquisition["analyzerHint"] = device["name"]
+                acquisition.setdefault("provenance", {})[
+                    "analyzerHint"
+                ] = "devices.xml:name (inferred)"
+                return
+
+    def _add_thermo_levels(
+        self,
+        source_path: Path,
+        metadata: dict[str, object],
+        msconvert_path: str | Path | None,
+        timeout_s: float | None,
+    ) -> None:
+        """用 ``spectrum_table`` 给出 Thermo 的逐级谱数（要 5 s 量级，按需才做）。"""
+
+        options: dict[str, object] = {"msaccess_path": msconvert_path}
+        if timeout_s is not None:
+            options["timeout_s"] = timeout_s
+        try:
+            table = read_spectrum_table(source_path, **options)  # type: ignore[arg-type]
+        except MsError as error:
+            metadata.setdefault("warnings", []).append(
+                f"读逐级谱数失败（{error.code}）：{error.message}"
+            )
+            return
+        counts: dict[str, int] = {}
+        for level, count in (table.get("byMsLevel") or {}).items():
+            counts[f"ms{level}"] = int(count)
+        counts["total"] = int(table.get("spectrumCount") or 0)
+        metadata["spectrumCounts"] = counts
+        analyzers = table.get("analyzers")
+        acquisition = metadata.get("acquisition")
+        if isinstance(analyzers, list) and analyzers and isinstance(acquisition, dict):
+            acquisition.setdefault("analyzers", analyzers)
+            acquisition.setdefault("provenance", {})[
+                "analyzers"
+            ] = "msaccess:spectrum_table"
 
     def _thermo_metadata(
         self,
@@ -324,14 +605,23 @@ class MsService:
             "model": summary.get("model"),
             "serialNumber": summary.get("serialNumber"),
             "acquiredTime": summary.get("acquiredTime"),
+            "filename": summary.get("filename"),
             "ms1Count": summary.get("ms1Count"),
             "ms1PointsMean": summary.get("ms1PointsMean"),
+            "ms1PointsMin": summary.get("ms1PointsMin"),
+            "ms1PointsQ1": summary.get("ms1PointsQ1"),
+            "ms1PointsQ2": summary.get("ms1PointsQ2"),
+            "ms1PointsQ3": summary.get("ms1PointsQ3"),
             "ms1PointsMax": summary.get("ms1PointsMax"),
+            "chargeCount": summary.get("chargeCount"),
             # msaccess 的 RT 是秒；两个单位都给出，避免调用方猜。
             "rtStartS": summary.get("rtStartS"),
             "rtEndS": summary.get("rtEndS"),
             "rtStartMin": summary.get("rtStartMin"),
             "rtEndMin": summary.get("rtEndMin"),
+            "rtAt25PercentBpiS": summary.get("rtAt25PercentBpiS"),
+            "rtAt50PercentBpiS": summary.get("rtAt50PercentBpiS"),
+            "rtAt75PercentBpiS": summary.get("rtAt75PercentBpiS"),
             "sizeMb": round(stat.st_size / (1024 * 1024), 2),
             "warnings": warnings,
         }
@@ -339,6 +629,30 @@ class MsService:
         # 否则"没判断"会看起来像"判断过、结论是没有"。
         if mode is not None:
             metadata["acquisitionMode"] = mode
+
+        # ``acquisition`` 是统一块：run_summary 给机型/序列号/时间戳，
+        # ``msaccess metadata``（0.46 s）补电离/分析器/样品/软件/文件内容。
+        acquisition: dict[str, object] = {
+            "source": "thermo-raw",
+            "vendor": summary.get("vendor") or "Thermo Fisher Scientific",
+        }
+        provenance: dict[str, str] = {}
+        for key, value in (
+            ("instrumentModel", summary.get("model")),
+            ("instrumentSerial", summary.get("serialNumber")),
+            ("acquiredAt", summary.get("acquiredTime")),
+        ):
+            if value:
+                acquisition[key] = value
+                provenance[key] = "msaccess:run_summary"
+        if provenance:
+            acquisition["provenance"] = provenance
+        parsed = self._msaccess_metadata(
+            source_path, msconvert_path, timeout_s, warnings
+        )
+        if parsed:
+            _merge_fields(acquisition, _msaccess_fragment(parsed))
+        metadata["acquisition"] = acquisition
         return metadata
 
     def convert(

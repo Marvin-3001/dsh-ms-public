@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import _bootstrap  # noqa: F401
 
+from ms_reader.errors import MsError
 from ms_reader.proteowizard import STATUS_FOUND_IN_INSTALL_DIR, MSConvertLocation
 from ms_reader.service import (
     MRM_ACQUISITION_MODE,
@@ -110,7 +111,14 @@ class ThermoProbeTests(unittest.TestCase):
 
     def _probe(self, root: Path, summary_payload: dict[str, object]) -> dict[str, object]:
         raw = make_thermo_raw(root)
-        with patch("ms_reader.service.read_run_summary", return_value=summary_payload), patch(
+        # 假 .raw 只有文件头，msaccess metadata 必然失败；这里等价于"这台机器没装 msaccess"
+        # （工具缺失那条分支不产生 warning）。probe 自己的组装逻辑仍照常执行。
+        with patch(
+            "ms_reader.service.read_run_summary", return_value=summary_payload
+        ), patch(
+            "ms_reader.service.read_msaccess_metadata",
+            side_effect=MsError("MSCONVERT_NOT_FOUND", "test"),
+        ), patch(
             "ms_reader.service.locate_msconvert", return_value=LOCATION
         ):
             return MsService().probe(raw, output_dir=root / "out")

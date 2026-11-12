@@ -14,6 +14,7 @@ from ms_reader.service import (
     DEFAULT_CHROMATOGRAM_LIMIT,
     DEFAULT_CHROMATOGRAM_TOP_N,
     DEFAULT_EIC_TOP_N,
+    DEFAULT_METADATA_DEPTH,
     MAX_INLINE_PEAKS,
     MsService,
 )
@@ -100,6 +101,9 @@ def op_probe(args: dict[str, Any]) -> dict[str, Any]:
         _require(args, "source", str),
         output_dir=_optional(args, "outputDir", str),
         deep=bool(args.get("deep", True)),
+        metadata_depth=_optional(args, "metadataDepth", str)
+        or DEFAULT_METADATA_DEPTH,
+        levels=bool(args.get("levels", False)),
         msconvert_path=_optional(args, "msconvertPath", str),
         timeout_s=_optional(args, "timeoutS", (int, float)),
     )
