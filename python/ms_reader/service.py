@@ -216,12 +216,62 @@ def _append_method_files(
     return list(source_files) + extra
 
 
+def _declared_scan(experiment: dict[str, object]) -> dict[str, object]:
+    """一个实验段声明的 MS1 扫描范围与扫描速率（缺的键不出现）。"""
+
+    scan = experiment.get("scan")
+    if not isinstance(scan, dict):
+        scan = {}
+    declared: dict[str, object] = {}
+    range_mz = scan.get("rangeMz")
+    if isinstance(range_mz, list) and len(range_mz) == 2:
+        declared["rangeMz"] = [float(range_mz[0]), float(range_mz[1])]
+    rate = scan.get("scanRateHz")
+    if isinstance(rate, (int, float)) and not isinstance(rate, bool):
+        declared["scanRateHz"] = float(rate)
+    return declared
+
+
+def _scan_summary(experiments: list[object]) -> dict[str, object]:
+    """扫描范围与扫描速率进摘要：多段一致才给单值，不一致给逐段清单。
+
+    扫描范围决定"这份数据能看见什么"——同一个方法名下 20–150 与 50–1000 是两批完全
+    不同的数据，而它此前只在 ``full`` 里能看到。取单值的规则与极性/碰撞能相同：摘要只能
+    给一个值，而"取第一个"会在多段方法上说出一个不成立的结论；不一致时改给逐段清单。
+    """
+
+    per_segment = [
+        {"timeSegment": item.get("timeSegment"), **_declared_scan(item)}
+        for item in experiments
+        if isinstance(item, dict)
+    ]
+    range_values: list[tuple[float, float]] = []
+    rate_values: list[float] = []
+    for item in per_segment:
+        pair = item.get("rangeMz")
+        if isinstance(pair, list) and (pair[0], pair[1]) not in range_values:
+            range_values.append((pair[0], pair[1]))
+        rate = item.get("scanRateHz")
+        if isinstance(rate, float) and rate not in rate_values:
+            rate_values.append(rate)
+
+    summary: dict[str, object] = {}
+    if len(range_values) == 1:
+        summary["scanRangeMz"] = list(range_values[0])
+    if len(rate_values) == 1:
+        summary["scanRateHz"] = rate_values[0]
+    if len(range_values) > 1:
+        # 摘要给一个不成立的单值比不给更糟：把每一段自己说的原样列出来。
+        summary["scanRangeMzBySegment"] = per_segment
+    return summary
+
+
 def _method_view(method: dict[str, object], depth: str) -> dict[str, object]:
     """``summary`` 只留"能回答方法问题"的几项，``full`` 给完整方法块。
 
     完整方法块里有整张梯度表（最多 100 条）与每个方法文件的哈希，放进默认摘要会把
     `ms_probe` 的返回推到渲染上限；摘要因此只留：流速、梯度状态与首末、柱温、
-    进样体积、极性与碰撞能，外加文件数与状态。
+    进样体积、极性、碰撞能、MS1 扫描范围与扫描速率，外加文件数与状态。
     """
 
     if depth == "full":
@@ -278,6 +328,9 @@ def _method_view(method: dict[str, object], depth: str) -> dict[str, object]:
         }
         if len(msms_collisions) == 1:
             summary["msmsCollisionEnergyV"] = msms_collisions.pop()
+        # 扫描范围/速率：同一个方法名下 20–150 与 50–1000 是两批完全不同的数据，
+        # 而它此前只有 `full` 里才有——摘要看不到就得靠读完分段才敢下判断。
+        summary.update(_scan_summary(experiments))
 
     # GC 数据没有 LC 那块，摘要用离子源回答"这是什么离子化"。
     gc = _dict(method.get("gc"))

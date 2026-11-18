@@ -415,7 +415,8 @@ def _normalise_spectrum(spec: object) -> dict[str, object]:
     """把 ``(rt, mz, intensity)`` 三元组或字典统一成一种形状。
 
     三元组是"单峰 MS1"的简写，既有测试都这么写；字典形式用来造 MS2（多峰 + 母离子），
-    R3 要验的 ``transitionId`` 正需要那种谱。
+    R3 要验的 ``transitionId`` 正需要那种谱。字典里的 ``scan_window`` 是可选的
+    ``(low, high)``：给了才写 ``<scanList>``，用于测"扫描范围从文件里读出来"的那条路。
     """
 
     if isinstance(spec, dict):
@@ -424,6 +425,7 @@ def _normalise_spectrum(spec: object) -> dict[str, object]:
             "peaks": [(float(mz), float(i)) for mz, i in spec["peaks"]],
             "ms_level": int(spec.get("ms_level", 1)),
             "precursor": spec.get("precursor"),
+            "scan_window": spec.get("scan_window"),
         }
     retention_time, mz, intensity = spec  # type: ignore[misc]
     return {
@@ -431,6 +433,7 @@ def _normalise_spectrum(spec: object) -> dict[str, object]:
         "peaks": [(float(mz), float(intensity))],
         "ms_level": 1,
         "precursor": None,
+        "scan_window": None,
     }
 
 
@@ -458,12 +461,29 @@ def _spectrum_xml(index: int, spec: dict[str, object]) -> str:
             )
         precursor_xml = f'<precursorList count="1"><precursor>{inner}</precursor></precursorList>'
 
+    scan_xml = ""
+    window = spec.get("scan_window")
+    if isinstance(window, (tuple, list)) and len(window) == 2:
+        low, high = float(window[0]), float(window[1])
+        scan_xml = (
+            '<scanList count="1"><scan>'
+            '<cvParam cvRef="MS" accession="MS:1000016" name="scan start time" '
+            f'value="{retention_time}" unitCvRef="UO" unitAccession="UO:0000031" unitName="minute"/>'
+            '<scanWindowList count="1"><scanWindow>'
+            '<cvParam cvRef="MS" accession="MS:1000501" name="scan window lower limit" '
+            f'value="{low}" unitCvRef="MS" unitAccession="MS:1000040" unitName="m/z"/>'
+            '<cvParam cvRef="MS" accession="MS:1000500" name="scan window upper limit" '
+            f'value="{high}" unitCvRef="MS" unitAccession="MS:1000040" unitName="m/z"/>'
+            "</scanWindow></scanWindowList></scan></scanList>"
+        )
+
     return (
         f'<spectrum index="{index}" id="scan={index + 1}" defaultArrayLength="{len(peaks)}">'
         f'<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="{ms_level}"/>'
         f'<cvParam cvRef="MS" accession="MS:1000016" name="scan start time" '
         f'value="{retention_time}" unitCvRef="UO" unitAccession="UO:0000031" unitName="minute"/>'
         f"{precursor_xml}"
+        f"{scan_xml}"
         '<binaryDataArrayList count="2">'
         f'{_binary_array("m/z array", "MS:1000514", [mz for mz, _ in peaks])}'
         f'{_binary_array("intensity array", "MS:1000515", [i for _, i in peaks], DETECTOR_COUNTS)}'

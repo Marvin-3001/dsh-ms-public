@@ -571,6 +571,117 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn("polarity", summary)
         self.assertNotIn("collisionEnergyV", summary)
 
+    def test_probe_summary_carries_the_scan_range_and_rate(self) -> None:
+        # 扫描范围决定"这份数据能看见什么"（20–150 与 50–1000 是两批数据），
+        # 所以它必须在默认摘要里，而不是只在 full 里。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d_dir = self._devices(root)
+            summary = MsService().probe(d_dir, output_dir=root / "out")
+
+        method_summary = summary["method"]["summary"]
+        self.assertEqual(method_summary["scanRangeMz"], [100.0, 1000.0])
+        self.assertEqual(method_summary["scanRateHz"], 1.0)
+        self.assertNotIn("scanRangeMzBySegment", method_summary)
+
+    def test_the_summary_lists_every_segment_when_the_scan_ranges_disagree(self) -> None:
+        # 摘要只能给一个值；两段扫的范围不同就逐段列出，不"取第一个"。
+        from ms_reader.service import _method_view
+
+        method = {
+            "status": "parsed",
+            "ms": {
+                "experiments": [
+                    {
+                        "timeSegment": 1,
+                        "scan": {"rangeMz": [20.0, 150.0], "scanRateHz": 1.0},
+                    },
+                    {
+                        "timeSegment": 2,
+                        "scan": {"rangeMz": [50.0, 1000.0], "scanRateHz": 2.0},
+                    },
+                ]
+            },
+        }
+
+        summary = _method_view(method, "summary").get("summary", {})
+
+        self.assertNotIn("scanRangeMz", summary)
+        self.assertNotIn("scanRateHz", summary)
+        self.assertEqual(
+            summary["scanRangeMzBySegment"],
+            [
+                {"timeSegment": 1, "rangeMz": [20.0, 150.0], "scanRateHz": 1.0},
+                {"timeSegment": 2, "rangeMz": [50.0, 1000.0], "scanRateHz": 2.0},
+            ],
+        )
+
+    def test_the_summary_says_nothing_when_the_method_declares_no_scan_range(self) -> None:
+        # 没有扫描段就是没有：不填 0，也不编一个范围。
+        from ms_reader.service import _method_view
+
+        summary = _method_view(
+            {"status": "parsed", "ms": {"experiments": [{"timeSegment": 1}]}}, "summary"
+        ).get("summary", {})
+
+        self.assertNotIn("scanRangeMz", summary)
+        self.assertNotIn("scanRateHz", summary)
+        self.assertNotIn("scanRangeMzBySegment", summary)
+
+    def test_probe_reports_the_mz_range_from_the_scan_windows(self) -> None:
+        # mzML 的扫描范围只在每张谱的 scanWindow 里；这里的并集来自建索引那一遍，
+        # 所以不抽样，多时间段也不会漏掉后一段。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = make_mzml(
+                root / "windows.mzML",
+                spectra=[
+                    {"rt": 1.0, "peaks": [(100.0, 10.0)], "scan_window": (50.0, 600.0)},
+                    {"rt": 2.0, "peaks": [(200.0, 20.0)], "scan_window": (100.0, 1000.0)},
+                ],
+            )
+            service = MsService()
+            try:
+                summary = service.probe(path, output_dir=root / "out")
+            finally:
+                # Windows：句柄不关，临时目录里的 mzML 就删不掉。
+                service.close()
+
+        self.assertEqual(summary["mzRange"], [50.0, 1000.0])
+
+    def test_a_zero_window_is_not_an_mz_range(self) -> None:
+        # 实测安捷伦的 mzML 把首谱与空谱的窗口写成 0–0：那是"这里没有窗口"，
+        # 照数值取 min 会把整份数据的范围一路压到 0，而那是个看起来很正常的数。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = make_mzml(
+                root / "zero.mzML",
+                spectra=[
+                    {"rt": 1.0, "peaks": [], "scan_window": (0.0, 0.0)},
+                    {"rt": 2.0, "peaks": [(200.0, 20.0)], "scan_window": (100.0, 1000.0)},
+                ],
+            )
+            service = MsService()
+            try:
+                summary = service.probe(path, output_dir=root / "out")
+            finally:
+                service.close()
+
+        self.assertEqual(summary["mzRange"], [100.0, 1000.0])
+
+    def test_a_file_without_scan_windows_reports_no_mz_range(self) -> None:
+        # 文件没写窗口就整键不出现——填 0 会被读成"扫的是 0–0"。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = make_mzml(root / "plain.mzML", spectra=[(1.0, 100.0, 10.0)])
+            service = MsService()
+            try:
+                summary = service.probe(path, output_dir=root / "out")
+            finally:
+                service.close()
+
+        self.assertNotIn("mzRange", summary)
+
     def test_full_acquisition_appends_the_method_files(self) -> None:
         # 方法文件不在 mzML/msaccess 的 sourceFiles 里：审计要能在源文件账上看到它们。
         from ms_reader.service import _finish_acquisition

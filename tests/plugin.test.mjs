@@ -348,6 +348,73 @@ test('a full-depth probe payload keeps its device list out of the headline', () 
   assert.ok(blocks[0].text.length < 7000, 'full-depth probe payload must stay bounded')
 })
 
+test('the probe headline states the MS1 scan range, in both metadata depths', () => {
+  // 扫描范围决定"这份数据能看见什么"（20–150 与 50–1000 是两批数据），而它此前只在
+  // full 里：标题与摘要都必须能看到。summary 深度是压平的单值，full 深度只剩逐段列表——
+  // 两种形状都要认，否则换个 metadataDepth 标题就把这条丢了。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const base = fixture('probe')
+
+  const renderHeadline = (value) => tool.output.render({ source: 'x.d' }, value)[0].text.split('\n')[0]
+
+  const summaryHeadline = renderHeadline({
+    ...base,
+    method: { status: 'parsed', summary: { scanRangeMz: [50, 1000], scanRateHz: 1 } },
+  })
+  assert.match(summaryHeadline, /m\/z 50\.\.1000/)
+
+  const fullHeadline = renderHeadline({
+    ...base,
+    method: {
+      status: 'parsed',
+      ms: { experiments: [{ scan: { rangeMz: [50, 1000], scanRateHz: 1 } }] },
+    },
+  })
+  assert.match(fullHeadline, /m\/z 50\.\.1000/)
+})
+
+test('the probe headline omits a scan range the segments disagree on', () => {
+  // 标题只能给一个值：两段扫的不是一个范围时不写（逐段清单在载荷里），不取第一个。
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const value = {
+    ...fixture('probe'),
+    method: {
+      status: 'parsed',
+      ms: {
+        experiments: [
+          { timeSegment: 1, scan: { rangeMz: [20, 150] } },
+          { timeSegment: 2, scan: { rangeMz: [50, 1000] } },
+        ],
+      },
+    },
+  }
+  const headline = tool.output.render({ source: 'x.d' }, value)[0].text.split('\n')[0]
+
+  assert.doesNotMatch(headline, /m\/z/)
+})
+
+test('the probe headline states the mzML scan-window range', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_probe')
+  const value = {
+    kind: 'mzml',
+    spectrumCount: 1374,
+    chromatogramCount: 3,
+    dataKind: 'spectra',
+    rtStartMin: 0.0401,
+    rtEndMin: 22.9952,
+    sizeMb: 120.04,
+    mzRange: [49.999871318067, 999.589459928848],
+    warnings: [],
+  }
+  const headline = tool.output.render({ source: 'x.mzML' }, value)[0].text.split('\n')[0]
+
+  // 标题给一位小数就够；精确值留在载荷里。
+  assert.match(headline, /m\/z 50\.\.999\.6/)
+})
+
 test('render reports an SRM/MRM Thermo probe as a mode, not as "? MS1 spectra"', () => {
   // 没有 MS1、时间轴 0–0 时，`ms1Count ?? '?'` 会渲染成 "? MS1 spectra"，读起来像
   // "没读到"——而真实情况是这份数据本来就没有 MS1，谱图里只剩单点。标题必须改报采集模式。

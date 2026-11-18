@@ -54,6 +54,10 @@ class MzmlHandle:
     #: 文件里 ``chromatogramList`` 的条目数。``None`` 表示**没数**，不是 0——
     #: 有谱的文件上 pymzML 给不出这个数（它只在两者之一处停下），不去替它猜。
     chromatogram_count: int | None = None
+    #: 索引时顺带记下的扫描窗口并集（m/z，``(low, high)``）。``None`` 表示文件里没有
+    #: 可用的窗口（缺字段，或这一档写成 0–0）——**不是**"窗口是 0"。走的是建索引那一遍，
+    #: 所以不额外读文件；也因为没有抽样，多时间段的数据不会被漏掉一段。
+    scan_range_mz: tuple[float, float] | None = None
     _tic_chromatogram: tuple[np.ndarray, np.ndarray] | None = None
     _tic_from_spectra: tuple[np.ndarray, np.ndarray] | None = None
     #: 派生曲线的缓存（目前是 EIC）：同一份数据上反复问同一个问题时不必再遍历一遍全部谱。
@@ -212,6 +216,8 @@ def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
     ms_levels: list[int] = []
     skipped = 0
     unreadable_level = 0
+    range_low: float | None = None
+    range_high: float | None = None
 
     for spectrum in reader:
         try:
@@ -234,6 +240,14 @@ def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
             level = 1
             unreadable_level += 1
         ms_levels.append(level)
+        # 扫描窗口顺手在**这一遍**收齐：索引本来就要逐张过一遍谱，多读两个 cvParam
+        # 不解码二进制。收在这里而不是抽样，是因为"这份数据扫到哪"一旦抽样就可能
+        # 漏掉后半个时间段的窗口，而漏掉是看不出来的。
+        window_range = _scan_window_range(spectrum)
+        if window_range is not None:
+            low, high = window_range
+            range_low = low if range_low is None else min(range_low, low)
+            range_high = high if range_high is None else max(range_high, high)
 
     if not retention_times:
         # 0 张谱**不一定是坏文件**：纯色谱图 mzML（MRM/SIM 的产物）本来就没有 spectrum。
@@ -271,6 +285,11 @@ def build_handle(path: Path, mtime: float, size: int) -> MzmlHandle:
         source_mtime=mtime,
         source_size=size,
         unreadable_level_scans=unreadable_level,
+        scan_range_mz=(
+            None
+            if range_low is None or range_high is None
+            else (range_low, range_high)
+        ),
     )
     if skipped:
         handle.warnings.append(f"有 {skipped} 张谱图缺少可用的保留时间或 ID，已跳过。")
@@ -584,6 +603,26 @@ def _scan_conditions_of(spectrum: Any) -> dict[str, object] | None:
     if window:
         conditions["scanWindow"] = window
     return conditions or None
+
+
+def _scan_window_range(spectrum: Any) -> tuple[float, float] | None:
+    """一张谱声明的扫描窗口（m/z 下界与上界）；没写、写不全或写成 0–0 时返回 ``None``。
+
+    0–0 是"这里没有窗口"，不是"窗口是 0"：实测安捷伦的 mzML 里第一张谱与所有空谱
+    都把上下界写成 0.0，照数值取 min 会把整份数据的范围一路压到 0，而那是个看起来很
+    正常的数。倒置（high < low）同样不可用——它只能说明这一档读错了。
+    """
+
+    scan = _first_descendant(getattr(spectrum, "element", None), "scan")
+    if scan is None:
+        return None
+    low = _first_float(_cv_values(scan, _SCAN_WINDOW_LOW))
+    high = _first_float(_cv_values(scan, _SCAN_WINDOW_HIGH))
+    if low is None or high is None:
+        return None
+    if high <= 0 or high <= low:
+        return None
+    return (low, high)
 
 
 def _merge_precursors(
@@ -1372,6 +1411,10 @@ def summarize_mzml(handle: MzmlHandle, *, deep: bool = True) -> dict[str, object
         "sizeMb": round(handle.source_size / (1024 * 1024), 2),
         "warnings": list(handle.warnings),
     }
+    # 扫描窗口并集：回答"这份数据扫到哪"。来自建索引那一遍，deep=False 时也有；
+    # 文件没写窗口就整键不出现——填 0 会被读成"扫的是 0–0"。
+    if handle.scan_range_mz is not None:
+        summary["mzRange"] = list(handle.scan_range_mz)
     if empty:
         # 没有谱就没有"峰数/apex"可报，这些键整块不出现——填 0 会被读成"测出来是 0"。
         return summary
