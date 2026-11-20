@@ -249,6 +249,45 @@ def build_parser() -> argparse.ArgumentParser:
     eic.add_argument("--top-n", type=int, default=5)
     eic.add_argument("--no-csv", action="store_true")
 
+    plot = subparsers.add_parser(
+        "plot", help="把 TIC / 质谱图画成图片（PNG/SVG/PDF），并落一份 sidecar"
+    )
+    _add_common(plot)
+    _add_convert_options(plot)
+    plot.add_argument("--kind", choices=("tic", "spectrum"), required=True)
+    plot.add_argument("--format", choices=("png", "svg", "pdf"), default="png")
+    plot.add_argument(
+        "--dpi", type=int, default=None, help="缺省按 preset：default/compact 150，publication 300"
+    )
+    plot.add_argument(
+        "--preset", choices=("default", "compact", "publication"), default="default"
+    )
+    plot.add_argument(
+        "--style",
+        default=None,
+        help="JSON 对象，只接受白名单键（figsize/fontSize/lineWidth/xLimits/…，见 README）",
+    )
+    plot.add_argument("--grid", choices=("on", "off"), default=None)
+    plot.add_argument("--title", default=None)
+    plot.add_argument("--x-label", default=None)
+    plot.add_argument("--y-label", default=None)
+    plot.add_argument("--source-kind", choices=("chromatogram", "spectra"), default="chromatogram")
+    plot.add_argument("--mz-min", type=float, default=None)
+    plot.add_argument("--mz-max", type=float, default=None)
+    plot.add_argument("--log-y", action="store_true")
+    plot.add_argument("--mark-rt", type=float, nargs="*", default=None, help="要竖线标注的保留时间")
+    plot.add_argument("--rt", type=float, default=None, help="kind=spectrum 时必填")
+    plot.add_argument("--mode", choices=("nearest", "apex", "window"), default="nearest")
+    plot.add_argument("--window-min", type=float, default=0.05)
+    plot.add_argument("--merge", choices=("sum", "mean"), default="sum")
+    plot.add_argument("--merge-tolerance", type=float, default=0.01)
+    plot.add_argument("--min-intensity", type=float, default=None)
+    plot.add_argument("--normalize", action="store_true")
+    plot.add_argument(
+        "--label-peaks", type=float, nargs="*", default=None, help="要标注的 m/z（取最近峰）"
+    )
+    plot.add_argument("--no-csv", action="store_true")
+
     return parser
 
 
@@ -352,6 +391,44 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 rt_max=args.rt_max,
                 stride=args.stride,
                 top_n=args.top_n,
+                write_csv=not args.no_csv,
+                **_convert_kwargs(args),
+            )
+
+        if args.command == "plot":
+            style = None
+            if args.style:
+                try:
+                    style = json.loads(args.style)
+                except json.JSONDecodeError as error:
+                    raise MsError(
+                        "BAD_ARGUMENT_TYPE", f"--style 不是合法 JSON：{error}"
+                    ) from error
+            return service.plot(
+                args.source,
+                kind=args.kind,
+                output_dir=args.output_dir,
+                fmt=args.format,
+                dpi=args.dpi,
+                preset=args.preset,
+                style=style,
+                grid=None if args.grid is None else (args.grid == "on"),
+                title=args.title,
+                x_label=args.x_label,
+                y_label=args.y_label,
+                source_kind=args.source_kind,
+                mz_min=args.mz_min,
+                mz_max=args.mz_max,
+                log_y=args.log_y,
+                marks=args.mark_rt,
+                retention_time=args.rt,
+                mode=args.mode,
+                window_min=args.window_min,
+                merge=args.merge,
+                merge_tolerance=args.merge_tolerance,
+                min_intensity=args.min_intensity,
+                normalize=args.normalize,
+                label_peaks=args.label_peaks,
                 write_csv=not args.no_csv,
                 **_convert_kwargs(args),
             )

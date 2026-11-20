@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ms_reader.errors import MsError
+from ms_reader.plotting import DEFAULT_PRESET
 from ms_reader.proteowizard import locate_msconvert
 from ms_reader.service import (
     DEFAULT_CHROMATOGRAM_LIMIT,
@@ -74,6 +75,22 @@ def _convert_options(args: dict[str, Any]) -> dict[str, Any]:
         "msconvert_path": _optional(args, "msconvertPath", str),
         "timeout_s": float(_optional(args, "timeoutS", (int, float)) or 1800.0),
     }
+
+
+def _optional_list(args: dict[str, Any], key: str) -> list[float] | None:
+    """取出可选的一组数字（例如要标注的保留时间/m/z 列表）。"""
+
+    value = args.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(
+        isinstance(item, (int, float)) and not isinstance(item, bool) for item in value
+    ):
+        raise MsError(
+            "BAD_ARGUMENT_TYPE",
+            f"参数 {key} 应为数字数组，收到 {type(value).__name__}。",
+        )
+    return [float(item) for item in value]
 
 
 def op_ping(args: dict[str, Any]) -> dict[str, Any]:
@@ -215,6 +232,47 @@ def op_eic(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def op_plot(args: dict[str, Any]) -> dict[str, Any]:
+    """把已算好的 TIC / 谱图画成图片（PNG/SVG/PDF）+ sidecar。"""
+
+    style = args.get("style")
+    if style is not None and not isinstance(style, dict):
+        raise MsError(
+            "BAD_ARGUMENT_TYPE",
+            f"参数 style 应为对象（键值对），收到 {type(style).__name__}。",
+        )
+    return _SERVICE.plot(
+        _require(args, "source", str),
+        kind=_require(args, "kind", str),
+        output_dir=_optional(args, "outputDir", str),
+        fmt=_optional(args, "format", str) or "png",
+        dpi=_optional(args, "dpi", int),
+        preset=_optional(args, "preset", str) or DEFAULT_PRESET,
+        style=style,
+        grid=_optional(args, "grid", bool),
+        title=_optional(args, "title", str),
+        x_label=_optional(args, "xLabel", str),
+        y_label=_optional(args, "yLabel", str),
+        source_kind=_optional(args, "sourceKind", str) or "chromatogram",
+        mz_min=_optional(args, "mzMin", (int, float)),
+        mz_max=_optional(args, "mzMax", (int, float)),
+        log_y=bool(args.get("logY", False)),
+        marks=_optional_list(args, "markRetentionTimeMin"),
+        retention_time=_optional(args, "retentionTimeMin", (int, float)),
+        mode=_optional(args, "mode", str) or "nearest",
+        window_min=float(_optional(args, "windowMin", (int, float)) or 0.05),
+        merge=_optional(args, "merge", str) or "sum",
+        merge_tolerance=float(
+            _optional(args, "mergeTolerance", (int, float)) or 0.01
+        ),
+        min_intensity=_optional(args, "minIntensity", (int, float)),
+        normalize=bool(args.get("normalize", False)),
+        label_peaks=_optional_list(args, "labelPeaks"),
+        write_csv=bool(args.get("writeCsv", True)),
+        **_convert_options(args),
+    )
+
+
 def op_close(args: dict[str, Any]) -> dict[str, Any]:
     """释放缓存的文件句柄。"""
 
@@ -231,5 +289,6 @@ OPERATIONS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "spectrum": op_spectrum,
     "scans": op_scans,
     "eic": op_eic,
+    "plot": op_plot,
     "close": op_close,
 }

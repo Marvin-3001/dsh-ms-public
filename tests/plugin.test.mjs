@@ -21,7 +21,7 @@ import { buildTools } from '../lib/tools.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-/** The seven tools this plugin must contribute, in registration order. */
+/** The eight tools this plugin must contribute, in registration order. */
 const EXPECTED_TOOLS = [
   'ms_probe',
   'ms_convert',
@@ -30,6 +30,7 @@ const EXPECTED_TOOLS = [
   'ms_spectrum',
   'ms_scans',
   'ms_eic',
+  'ms_plot',
 ]
 
 /**
@@ -64,10 +65,10 @@ test('plugin identity and injected services', () => {
   assert.deepEqual(inject, ['tools', 'subprocess'])
 })
 
-test('apply registers exactly the seven spectrum tools', () => {
+test('apply registers exactly the eight spectrum tools', () => {
   const { tools, diagnostics } = registerPlugin()
   assert.deepEqual(tools.map((tool) => tool.name), EXPECTED_TOOLS)
-  assert.match(diagnostics.join('\n'), /registered 7 tools/)
+  assert.match(diagnostics.join('\n'), /registered 8 tools/)
 })
 
 test('every definition is complete and declares a JSON output schema', () => {
@@ -93,12 +94,64 @@ test('every definition is complete and declares a JSON output schema', () => {
   }
 })
 
-test('only ms_spectrum requires a retention time, and it is required', () => {
+test('only ms_spectrum requires a retention time; ms_plot takes one per kind', () => {
   const { tools } = registerPlugin()
-  const withRetentionTime = tools.filter((tool) => 'retentionTimeMin' in tool.parameters.properties)
-  assert.deepEqual(withRetentionTime.map((tool) => tool.name), ['ms_spectrum'])
-  assert.ok(withRetentionTime[0].parameters.required.includes('retentionTimeMin'))
-  assert.deepEqual(withRetentionTime[0].parameters.required, ['source', 'retentionTimeMin'])
+  const withRetentionTime = tools.filter(
+    (tool) => 'retentionTimeMin' in tool.parameters.properties,
+  )
+  assert.deepEqual(withRetentionTime.map((tool) => tool.name), ['ms_spectrum', 'ms_plot'])
+  const spectrum = withRetentionTime.find((tool) => tool.name === 'ms_spectrum')
+  const plot = withRetentionTime.find((tool) => tool.name === 'ms_plot')
+  assert.deepEqual(spectrum.parameters.required, ['source', 'retentionTimeMin'])
+  // ms_plot 的保留时间是**按 kind 条件必填**：schema 层不设 required，缺了由 worker
+  // 报 PLOT_MISSING_RETENTION_TIME（把"哪一张谱"这件事说清楚，而不是一句 schema 错）。
+  assert.ok(!plot.parameters.required.includes('retentionTimeMin'))
+  assert.ok(plot.parameters.required.includes('kind'))
+})
+
+test('ms_plot takes a kind, a closed format enum and a whitelist-only style object', () => {
+  const { tools } = registerPlugin()
+  const plot = tools.find((tool) => tool.name === 'ms_plot')
+  const properties = plot.parameters.properties
+  assert.deepEqual(properties.kind.enum, ['tic', 'spectrum'])
+  assert.deepEqual(properties.format.enum, ['png', 'svg', 'pdf'])
+  assert.deepEqual(properties.preset.enum, ['default', 'compact', 'publication'])
+  // style 是"白名单式自由度"：对象放行，但合法键写在描述里，未知键由 worker 报错。
+  assert.equal(properties.style.type, 'object')
+  assert.match(properties.style.description, /whitelist only/)
+  assert.match(properties.style.description, /unknown key is rejected/)
+  // 数据选择的参数名沿用数据工具，避免"同一个概念两套词"。
+  for (const shared of ['mzMin', 'mzMax', 'minIntensity', 'mode', 'windowMin', 'merge', 'normalize']) {
+    assert.ok(shared in properties, `ms_plot should accept ${shared}`)
+  }
+  // 标注类参数是数组，元素为数字。
+  assert.equal(properties.markRetentionTimeMin.type, 'array')
+  assert.equal(properties.labelPeaks.items.type, 'number')
+  // 它明确不做峰面积/基线/平滑，也不把图当数据源——措辞必须在描述里。
+  assert.match(plot.description, /does NOT compute peak areas/)
+  assert.match(plot.description, /never read back as data/)
+})
+
+test('ms_plot render names the file, the size and the apex', () => {
+  const { tools } = registerPlugin()
+  const plot = tools.find((tool) => tool.name === 'ms_plot')
+  const rendered = plot.output.render(
+    { kind: 'tic' },
+    {
+      kind: 'tic',
+      format: 'png',
+      widthPx: 1500,
+      heightPx: 540,
+      dpi: 150,
+      preset: 'default',
+      path: 'C:\\out\\tic_00000000.png',
+      data: { pointCount: 1374, apexRetentionTimeMin: 17.5114 },
+    },
+  )
+  const text = rendered.map((part) => part.text).join('\n')
+  assert.match(text, /ms_plot: tic PNG 1500x540/)
+  assert.match(text, /1374 points, apex 17\.5114 min/)
+  assert.match(text, /tic_00000000\.png/)
 })
 
 test('constrained parameters carry enums so the model cannot invent values', () => {
@@ -144,7 +197,7 @@ test('Thermo-only conversion switches are exposed on the converting tools', () =
 test('every tool that can convert exposes the same conversion knobs', () => {
   const { tools } = registerPlugin()
   for (const tool of tools) {
-    const shared = ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_eic']
+    const shared = ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_eic', 'ms_plot']
     if (!shared.includes(tool.name)) continue
     for (const knob of ['peakPicking', 'thresholdMode', 'thresholdValue', 'thresholdOrientation', 'keepMsLevels', 'msconvertPath', 'timeoutS']) {
       assert.ok(knob in tool.parameters.properties, `${tool.name} is missing ${knob}`)
@@ -637,6 +690,7 @@ test('every renderer stays within the context budget on real payloads', () => {
     ms_spectrum: 'spectrum',
     ms_scans: 'scans',
     ms_eic: 'eic',
+    ms_plot: 'plot',
   }
   for (const tool of tools) {
     const blocks = tool.output.render({ source: 'x.d' }, fixture(payloads[tool.name]))
@@ -662,8 +716,8 @@ test('a nonexistent configured interpreter fails at composition, not at first ca
 /**
  * A bridge stub that records the arguments of every worker call.
  * @returns {{calls: object[], probe: Function, convert: Function, tic: Function,
- *   chromatogram: Function, spectrum: Function, scans: Function, eic: Function}}
- *   the recorded calls and the seven worker entry points.
+ *   chromatogram: Function, spectrum: Function, scans: Function, eic: Function,
+ *   plot: Function}} the recorded calls and the eight worker entry points.
  */
 function recordingBridge() {
   const calls = []
@@ -680,6 +734,7 @@ function recordingBridge() {
     spectrum: record('spectrum'),
     scans: record('scans'),
     eic: record('eic'),
+    plot: record('plot'),
   }
 }
 
@@ -705,7 +760,9 @@ test('converted output defaults to the calling session workspace, not the plugin
         ? { source: 'C:/data/sample.d', mz: 100.05 }
         : tool.name === 'ms_chromatogram'
           ? { source: 'C:/data/sample.d', chromatogramId: 'TIC' }
-          : { source: 'C:/data/sample.d' }
+          : tool.name === 'ms_plot'
+            ? { source: 'C:/data/sample.d', kind: 'tic' }
+            : { source: 'C:/data/sample.d' }
     await tool.execute(args, inSession(WORKSPACE))
   }
   assert.equal(bridge.calls.length, EXPECTED_TOOLS.length)

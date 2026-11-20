@@ -1,3 +1,4 @@
+matplotlib==3.10.8
 numpy==2.4.3
 pymzml==2.6.0
 regex==2026.2.28

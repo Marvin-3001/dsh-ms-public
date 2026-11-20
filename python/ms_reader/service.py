@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import platform
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +48,16 @@ from .mzml_reader import (
 from .msaccess import read_metadata as read_msaccess_metadata
 from .msaccess import read_run_summary, read_spectrum_table
 from .paths import derived_dir, ensure_dir, resolve_output_dir, safe_name
+from .plotting import (
+    DEFAULT_PRESET,
+    OUTPUT_FORMATS,
+    RENDERER_VERSION,
+    config_dir_for,
+    render_spectrum,
+    render_tic,
+    resolve_preset,
+    validate_style,
+)
 from .proteowizard import conversion_warning, describe_conversion, locate_msconvert
 
 # 一次性内联回传的峰数上限：超过这个数量必须落盘，避免撑爆上下文。
@@ -464,6 +475,55 @@ def _query_digest(payload: dict[str, object]) -> str:
     canonical = {key: _canonical(value) for key, value in payload.items()}
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:8]
+
+
+def _short_stem(path: Path, limit: int = 24) -> str:
+    """给标题用的短文件名：太长就截断。
+
+    `publication` 预设只有 3.5 in 宽，一整条长标题会**被裁掉**（实测：文件名加计数
+    就超过图宽）。标题只用来认数据，认得出即可，完整路径在 sidecar 里。
+    """
+
+    stem = path.stem or path.name
+    return stem if len(stem) <= limit else stem[: limit - 1] + "…"
+
+
+def _tic_signature(source_kind: str, mz_min: float | None, mz_max: float | None) -> str:
+    """TIC 的**数据**签名：只覆盖决定曲线内容的参数。
+
+    ``ms_tic`` 与 ``ms_plot`` 必须用同一个签名——否则同一份查询会得到两个 CSV，
+    而它们的内容完全相同。
+    """
+
+    return _query_digest({"sourceKind": source_kind, "mzMin": mz_min, "mzMax": mz_max})
+
+
+def _spectrum_signature(
+    retention_time: float,
+    mode: str,
+    window_min: float,
+    merge: str,
+    merge_tolerance: float,
+    mz_min: float | None,
+    mz_max: float | None,
+    min_intensity: float | None,
+    normalize: bool,
+) -> str:
+    """质谱的**数据**签名（与 :func:`_tic_signature` 同一理由）。"""
+
+    return _query_digest(
+        {
+            "retentionTimeMin": float(retention_time),
+            "mode": mode,
+            "windowMin": window_min,
+            "merge": merge,
+            "mergeTolerance": merge_tolerance,
+            "mzMin": mz_min,
+            "mzMax": mz_max,
+            "minIntensity": min_intensity,
+            "normalize": normalize,
+        }
+    )
 
 
 def _write_query_sidecar(csv_path: Path, payload: dict[str, object]) -> str:
@@ -993,11 +1053,9 @@ class MsService:
             ]
 
         if write_csv:
-            signature = _query_digest(
-                {"sourceKind": source_kind, "mzMin": mz_min, "mzMax": mz_max}
-            )
             target = (
-                derived_dir(output_dir, handle.path) / f"tic_{source_kind}_{signature}.csv"
+                derived_dir(output_dir, handle.path)
+                / f"tic_{source_kind}_{_tic_signature(source_kind, mz_min, mz_max)}.csv"
             )
             result["csvPath"] = write_tic_csv(target, retention_time, intensity)
 
@@ -1179,18 +1237,16 @@ class MsService:
         if write_csv:
             # 用**原始请求的 RT** 而不是下面那个 4 位小数的标签：rt=1.25001 与
             # 1.25002 的标签相同，但选到的扫描可能不同，签名必须区分它们。
-            signature = _query_digest(
-                {
-                    "retentionTimeMin": float(retention_time),
-                    "mode": mode,
-                    "windowMin": window_min,
-                    "merge": merge,
-                    "mergeTolerance": merge_tolerance,
-                    "mzMin": mz_min,
-                    "mzMax": mz_max,
-                    "minIntensity": min_intensity,
-                    "normalize": normalize,
-                }
+            signature = _spectrum_signature(
+                retention_time,
+                mode,
+                window_min,
+                merge,
+                merge_tolerance,
+                mz_min,
+                mz_max,
+                min_intensity,
+                normalize,
             )
             label = safe_name(f"rt{float(retention_time):.4f}min_{mode}")
             target = (
@@ -1213,6 +1269,329 @@ class MsService:
                 for key in ("status", "mzmlPath", "elapsedS", "verification")
             }
         return summary
+
+    def plot(
+        self,
+        source: str | Path,
+        *,
+        kind: str,
+        output_dir: str | Path | None = None,
+        fmt: str = "png",
+        dpi: int | None = None,
+        preset: str = DEFAULT_PRESET,
+        style: dict[str, object] | None = None,
+        grid: bool | None = None,
+        title: str | None = None,
+        x_label: str | None = None,
+        y_label: str | None = None,
+        source_kind: str = "chromatogram",
+        mz_min: float | None = None,
+        mz_max: float | None = None,
+        log_y: bool = False,
+        marks: list[float] | None = None,
+        retention_time: float | None = None,
+        mode: str = "nearest",
+        window_min: float = 0.05,
+        merge: str = "sum",
+        merge_tolerance: float = 0.01,
+        min_intensity: float | None = None,
+        normalize: bool = False,
+        label_peaks: list[float] | None = None,
+        write_csv: bool = True,
+        **options: object,
+    ) -> dict[str, object]:
+        """把**已经算好的**曲线/峰表画成图，并把"这张图依据什么"落成 sidecar。
+
+        三条不变式：
+
+        * 画什么由 ``kind`` 决定，**取数沿用** :meth:`tic` / :meth:`spectrum` 调的那两个
+          函数（``tic_curve`` / ``spectrum_at``），所以图与 CSV 永远是同一批数；
+        * 呈现由 ``preset`` + 白名单 ``style`` 决定，**数值一个都不重算**；
+        * 每张图必配 ``<图>.plot.json``：PNG 的字节跨 matplotlib 版本/字体不稳定，
+          "同一份数据重跑得到同一张图"只能由这份快照兑现。
+        """
+
+        # 参数校验全部放在取数之前：为一次错参数去转换一个 1.2 GB 的 .d 不值当。
+        if kind not in ("tic", "spectrum"):
+            raise MsError(
+                "PLOT_BAD_KIND", f"kind 目前只支持 'tic' / 'spectrum'，收到 {kind!r}。"
+            )
+        if fmt not in OUTPUT_FORMATS:
+            raise MsError(
+                "PLOT_BAD_FORMAT",
+                f"format 只能是 {OUTPUT_FORMATS} 之一，收到 {fmt!r}。",
+            )
+        preset_values = resolve_preset(preset)
+        cleaned_style = validate_style(style)
+        effective_dpi = int(preset_values["dpi"]) if dpi is None else int(dpi)
+        if not 50 <= effective_dpi <= 600:
+            raise MsError(
+                "PLOT_BAD_DPI",
+                f"dpi 应在 50–600 之间（像素数与文件体积随之平方增长），收到 {effective_dpi}。",
+            )
+        if kind == "tic" and source_kind not in ("chromatogram", "spectra"):
+            raise MsError(
+                "BAD_TIC_SOURCE",
+                f"sourceKind 只能是 'chromatogram' 或 'spectra'，收到 {source_kind!r}。",
+            )
+        if kind == "spectrum" and retention_time is None:
+            raise MsError(
+                "PLOT_MISSING_RETENTION_TIME",
+                "kind='spectrum' 时必须给 retentionTimeMin（画哪一张谱由它决定）。",
+            )
+
+        handle, conversion = self._handle(source, output_dir, **options)
+        directory = derived_dir(output_dir, handle.path)
+        config_dir = config_dir_for(resolve_output_dir(output_dir))
+
+        if kind == "tic":
+            retention_axis, intensity, curve_warnings = tic_curve(
+                handle, source=source_kind, mz_min=mz_min, mz_max=mz_max
+            )
+            if retention_axis.size == 0:
+                raise MsError(
+                    "PLOT_NOTHING_TO_DRAW",
+                    "TIC 取到 0 个点，无法成图；先用 ms_tic 确认这份数据有 TIC。",
+                )
+            data: dict[str, object] = {
+                "source": source_kind,
+                "pointCount": int(retention_axis.size),
+                "rtStartMin": float(retention_axis.min()),
+                "rtEndMin": float(retention_axis.max()),
+                "maxIntensity": float(intensity.max()),
+                "apexRetentionTimeMin": float(retention_axis[int(np.argmax(intensity))]),
+                "totalIntensity": float(intensity.sum()),
+            }
+            query: dict[str, object] = {
+                "kind": "tic",
+                "sourceKind": source_kind,
+                "mzMin": mz_min,
+                "mzMax": mz_max,
+            }
+            presentation: dict[str, object] = {
+                "renderer": RENDERER_VERSION,
+                "preset": preset,
+                "dpi": effective_dpi,
+                "format": fmt,
+                "style": cleaned_style,
+                "grid": grid,
+                "logY": log_y,
+                "marks": [float(mark) for mark in marks or []],
+                "title": title,
+                "xLabel": x_label,
+                "yLabel": y_label,
+            }
+            label = safe_name(f"tic_{source_kind}")
+            target = directory / f"{label}_{_query_digest({**query, **presentation})}.{fmt}"
+            facts = render_tic(
+                retention_axis,
+                intensity,
+                path=target,
+                fmt=fmt,
+                dpi=effective_dpi,
+                preset_name=preset,
+                style=cleaned_style,
+                log_y=log_y,
+                grid=grid,
+                title=title
+                or (
+                    f"TIC {_short_stem(handle.path)} · {source_kind} · "
+                    f"{retention_axis.size} pts"
+                ),
+                x_label=x_label or "retention time (min)",
+                y_label=y_label or "TIC (counts)",
+                marks=marks,
+                config_dir=config_dir,
+            )
+            csv_path = (
+                write_tic_csv(
+                    directory / f"tic_{source_kind}_{_tic_signature(source_kind, mz_min, mz_max)}.csv",
+                    retention_axis,
+                    intensity,
+                )
+                if write_csv
+                else None
+            )
+            merged = [
+                *curve_warnings,
+                *handle.warnings,
+                *[str(item) for item in conversion.get("warnings") or []],
+            ]
+        else:
+            raw = spectrum_at(
+                handle,
+                float(retention_time),  # type: ignore[arg-type]
+                mode=mode,
+                window_min=window_min,
+                merge=merge,
+                merge_tolerance=merge_tolerance,
+                mz_min=mz_min,
+                mz_max=mz_max,
+                min_intensity=min_intensity,
+                normalize=normalize,
+                top_n=DEFAULT_TOP_N,
+            )
+            mz_values = raw["mz"]
+            intensities = raw["intensity"]
+            assert isinstance(mz_values, np.ndarray)
+            assert isinstance(intensities, np.ndarray)
+            used_rt = float(raw["usedRetentionTimeMin"])  # type: ignore[arg-type]
+            data = {
+                "source": "spectrum",
+                "retentionTimeMin": used_rt,
+                "requestedRetentionTimeMin": float(retention_time),  # type: ignore[arg-type]
+                "mode": mode,
+                "peakCount": int(mz_values.size),
+                # 与 ms_spectrum 的摘要**同精度**（它把这些值 round 到 6 位）：
+                # 两个工具报同一个查询时，不该一个说 338.3438064564031、另一个说 338.343806。
+                "mzMin": round(float(mz_values.min()), 6) if mz_values.size else None,
+                "mzMax": round(float(mz_values.max()), 6) if mz_values.size else None,
+                "maxIntensity": float(intensities.max()) if intensities.size else 0.0,
+                "basePeakMz": (
+                    round(float(mz_values[int(np.argmax(intensities))]), 6)
+                    if intensities.size
+                    else None
+                ),
+                "totalIntensity": float(intensities.sum()) if intensities.size else 0.0,
+                "normalized": bool(raw["normalized"]),
+            }
+            query = {
+                "kind": "spectrum",
+                "retentionTimeMin": float(retention_time),  # type: ignore[arg-type]
+                "mode": mode,
+                "windowMin": window_min,
+                "merge": merge,
+                "mergeTolerance": merge_tolerance,
+                "mzMin": mz_min,
+                "mzMax": mz_max,
+                "minIntensity": min_intensity,
+                "normalize": normalize,
+            }
+            presentation = {
+                "renderer": RENDERER_VERSION,
+                "preset": preset,
+                "dpi": effective_dpi,
+                "format": fmt,
+                "style": cleaned_style,
+                "grid": grid,
+                "normalize": normalize,
+                "labelPeaks": [float(value) for value in label_peaks or []],
+                "title": title,
+                "xLabel": x_label,
+                "yLabel": y_label,
+            }
+            label = safe_name(f"spectrum_rt{float(retention_time):.4f}min_{mode}")
+            # CSV 的名字要**与 ms_spectrum 逐字一致**（那里 label 不带 "spectrum_" 前缀），
+            # 否则同一个查询会得到两份内容相同、名字不同的表。
+            csv_label = safe_name(f"rt{float(retention_time):.4f}min_{mode}")
+            target = directory / f"{label}_{_query_digest({**query, **presentation})}.{fmt}"
+            facts = render_spectrum(
+                mz_values,
+                intensities,
+                path=target,
+                fmt=fmt,
+                dpi=effective_dpi,
+                preset_name=preset,
+                style=cleaned_style,
+                grid=grid,
+                normalize=normalize,
+                title=title
+                or (
+                    f"Spectrum {used_rt:.2f} min · {_short_stem(handle.path)} · "
+                    f"{mz_values.size} peaks"
+                ),
+                x_label=x_label or "m/z",
+                y_label=y_label
+                or (
+                    "relative intensity (% of base peak)"
+                    if normalize
+                    else "intensity (counts)"
+                ),
+                label_peaks=label_peaks,
+                config_dir=config_dir,
+            )
+            csv_path = (
+                write_spectrum_csv(
+                    directory
+                    / (
+                        f"spectrum_{csv_label}_"
+                        f"{_spectrum_signature(float(retention_time), mode, window_min, merge, merge_tolerance, mz_min, mz_max, min_intensity, normalize)}"
+                        ".csv"
+                    ),
+                    mz_values,
+                    intensities,
+                )
+                if write_csv
+                else None
+            )
+            merged = [
+                *[str(item) for item in raw.get("warnings") or []],
+                *handle.warnings,
+                *[str(item) for item in conversion.get("warnings") or []],
+            ]
+
+        figure = {
+            "preset": preset,
+            "dpi": effective_dpi,
+            "figsizeIn": facts.get("figsizeIn"),
+            "widthPx": facts.get("widthPx"),
+            "heightPx": facts.get("heightPx"),
+            "xLimits": facts.get("xLimits"),
+            "yLimits": facts.get("yLimits"),
+            "clipped": facts.get("clipped"),
+            "fontFile": facts.get("fontFile"),
+            "appliedStyle": cleaned_style,
+        }
+        backend = {
+            **{str(key): value for key, value in (facts.get("backend") or {}).items()},  # type: ignore[union-attr]
+            "python": platform.python_version(),
+        }
+        warnings = list(dict.fromkeys(merged))
+        result: dict[str, object] = {
+            "kind": kind,
+            "format": fmt,
+            "path": str(target.resolve()),
+            "sizeBytes": int(target.stat().st_size),
+            "widthPx": facts.get("widthPx"),
+            "heightPx": facts.get("heightPx"),
+            "dpi": effective_dpi,
+            "preset": preset,
+            "figure": figure,
+            "data": data,
+            "mzmlPath": str(handle.path),
+            "backend": backend,
+            "warnings": warnings,
+        }
+        if csv_path is not None:
+            result["csvPath"] = csv_path
+
+        sidecar = target.parent / f"{target.name}.plot.json"
+        sidecar.write_text(
+            json.dumps(
+                {
+                    "tool": "ms_plot",
+                    "kind": kind,
+                    "format": fmt,
+                    "source": {
+                        "mzmlPath": str(handle.path),
+                        "sizeMb": round(handle.source_size / (1024 * 1024), 2),
+                    },
+                    "query": query,
+                    "presentation": presentation,
+                    "data": data,
+                    "figure": figure,
+                    "backend": backend,
+                    "output": {"image": str(target.resolve()), "csv": csv_path},
+                    "warnings": warnings,
+                },
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        result["sidecarPath"] = str(sidecar.resolve())
+        return result
 
     def scans(
         self,

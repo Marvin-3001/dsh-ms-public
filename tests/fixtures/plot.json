@@ -1,0 +1,36 @@
+{
+  "kind": "tic",
+  "format": "png",
+  "path": "C:\\data\\out\\sample_derived\\tic_chromatogram_26332583.png",
+  "sizeBytes": 61563,
+  "widthPx": 1500,
+  "heightPx": 540,
+  "dpi": 150,
+  "preset": "default",
+  "figure": {
+    "preset": "default",
+    "dpi": 150,
+    "figsizeIn": [10.0, 3.6],
+    "widthPx": 1500,
+    "heightPx": 540,
+    "xLimits": [-0.419002, 23.454319],
+    "yLimits": [49351085.14, 1930748983.97],
+    "clipped": { "x": 0, "y": 0 },
+    "fontFile": "C:\\Python\\Lib\\site-packages\\matplotlib\\mpl-data\\fonts\\ttf\\DejaVuSans.ttf",
+    "appliedStyle": { "lineWidth": 0.8 }
+  },
+  "data": {
+    "source": "chromatogram",
+    "pointCount": 1374,
+    "rtStartMin": 0.0401,
+    "rtEndMin": 22.9952,
+    "maxIntensity": 1634340992.0,
+    "apexRetentionTimeMin": 17.5114,
+    "totalIntensity": 235709447092.0
+  },
+  "mzmlPath": "C:\\data\\sample.mzML",
+  "backend": { "matplotlib": "3.10.8", "numpy": "2.4.3", "python": "3.11.9" },
+  "warnings": [],
+  "csvPath": "C:\\data\\out\\sample_derived\\tic_chromatogram_b865524a.csv",
+  "sidecarPath": "C:\\data\\out\\sample_derived\\tic_chromatogram_26332583.png.plot.json"
+}
