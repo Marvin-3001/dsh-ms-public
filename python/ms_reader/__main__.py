@@ -249,6 +249,43 @@ def build_parser() -> argparse.ArgumentParser:
     eic.add_argument("--top-n", type=int, default=5)
     eic.add_argument("--no-csv", action="store_true")
 
+    peaks = subparsers.add_parser(
+        "peaks", help="全部扫描 × 全部峰：概览（默认）或按选区导出 5 列长表"
+    )
+    _add_common(peaks)
+    _add_convert_options(peaks)
+    peaks.add_argument("--mode", choices=("overview", "export"), default="overview")
+    peaks.add_argument(
+        "--scan-ms-level",
+        type=int,
+        default=None,
+        help="只看这一级数的谱（1=MS1，2=MS2）。缺省时：文件只有一级就用它，"
+        "多于一级时概览只回级数清单、导出拒答",
+    )
+    peaks.add_argument("--rt-min", type=float, default=None)
+    peaks.add_argument("--rt-max", type=float, default=None)
+    peaks.add_argument("--mz-min", type=float, default=None)
+    peaks.add_argument("--mz-max", type=float, default=None)
+    peaks.add_argument("--min-intensity", type=float, default=None)
+    peaks.add_argument("--min-relative-percent", type=float, default=None)
+    peaks.add_argument("--slice-min", type=float, default=None, help="概览切片宽度（分钟）")
+    peaks.add_argument("--max-slices", type=int, default=None, help="概览切片上限，缺省 24")
+    peaks.add_argument("--top-peaks", type=int, default=None, help="每切片返回几个峰，缺省 5")
+    peaks.add_argument(
+        "--overview-ppm", type=float, default=None, help="概览并峰容差，缺省 10 ppm"
+    )
+    peaks.add_argument(
+        "--targets-mz", type=float, nargs="+", default=None, help="导出用的目标 m/z 列表"
+    )
+    peaks.add_argument("--targets-ppm", type=float, default=None)
+    peaks.add_argument("--targets-tol-da", type=float, default=None)
+    peaks.add_argument("--compress", action="store_true", help="导出写 .csv.gz")
+    peaks.add_argument("--max-rows-per-file", type=int, default=0)
+    peaks.add_argument("--no-csv", action="store_true", help="导出只算不写")
+    peaks.add_argument(
+        "--allow-profile", action="store_true", help="接受逐谱声明为 profile 的文件"
+    )
+
     plot = subparsers.add_parser(
         "plot", help="把 TIC / 质谱图画成图片（PNG/SVG/PDF），并落一份 sidecar"
     )
@@ -392,6 +429,32 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 stride=args.stride,
                 top_n=args.top_n,
                 write_csv=not args.no_csv,
+                **_convert_kwargs(args),
+            )
+
+        if args.command == "peaks":
+            return service.peaks(
+                args.source,
+                mode=args.mode,
+                output_dir=args.output_dir,
+                scan_ms_level=args.scan_ms_level,
+                rt_min=args.rt_min,
+                rt_max=args.rt_max,
+                mz_min=args.mz_min,
+                mz_max=args.mz_max,
+                min_intensity=args.min_intensity,
+                min_relative_percent=args.min_relative_percent,
+                slice_min=args.slice_min,
+                max_slices=24 if args.max_slices is None else args.max_slices,
+                top_peaks=5 if args.top_peaks is None else args.top_peaks,
+                overview_ppm=10.0 if args.overview_ppm is None else args.overview_ppm,
+                targets_mz=args.targets_mz,
+                targets_ppm=args.targets_ppm,
+                targets_tol_da=args.targets_tol_da,
+                compress=args.compress,
+                max_rows_per_file=args.max_rows_per_file,
+                write_csv=not args.no_csv,
+                allow_profile=args.allow_profile,
                 **_convert_kwargs(args),
             )
 

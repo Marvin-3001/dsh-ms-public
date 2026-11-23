@@ -1,0 +1,76 @@
+{
+  "mode": "overview",
+  "mzmlPath": "C:\\work\\out\\sample.mzML",
+  "scanCount": 1374,
+  "levels": [
+    { "level": 1, "scans": 1374, "rtRangeMin": [0.0401, 22.9952] }
+  ],
+  "scanLevelVerified": true,
+  "scanMsLevel": 1,
+  "scanLevelSource": "auto",
+  "centroid": {
+    "state": "centroid",
+    "scansCentroid": 1374,
+    "scansProfile": 0,
+    "scansNeither": 0,
+    "scans": 1374,
+    "source": "per-spectrum cvParam MS:1000127/MS:1000128",
+    "fileDeclares": { "centroid": true, "profile": true, "msLevelsDeclared": [1] }
+  },
+  "rtRangeMin": [0.0401, 22.9952],
+  "mzRange": [50.02, 999.08],
+  "sliceMin": 1,
+  "sliceCount": 23,
+  "slices": [
+    { "rtMin": [0, 1], "scansRtRange": [0.04, 0.993], "scans": 58, "peaks": 342000, "ticApex": { "rtMin": 0.5, "intensity": 1234567 }, "ticMean": 900000, "peaksAbove1Pct": 80000, "top": [{ "mz": 365.105, "intensity": 45505005.3, "scansPresent": 12 }, { "mz": 203.055, "intensity": 35176182.8, "scansPresent": 40 }] },
+    { "rtMin": [1, 2], "scansRtRange": [1.01, 1.996], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 1.5, "intensity": 2234567 }, "ticMean": 1900000, "peaksAbove1Pct": 83000, "top": [{ "mz": 100.93, "intensity": 7655894.7, "scansPresent": 60 }] },
+    { "rtMin": [2, 3], "scansRtRange": [2.013, 2.999], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 2.5, "intensity": 3234567 }, "ticMean": 2900000, "peaksAbove1Pct": 84000, "top": [] },
+    { "rtMin": [3, 4], "scansRtRange": [3.016, 3.986], "scans": 59, "peaks": 354000, "ticApex": { "rtMin": 3.5, "intensity": 4234567 }, "ticMean": 3900000, "peaksAbove1Pct": 85000, "top": [] },
+    { "rtMin": [4, 5], "scansRtRange": [4.002, 4.989], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 4.5, "intensity": 5234567 }, "ticMean": 4900000, "peaksAbove1Pct": 86000, "top": [] },
+    { "rtMin": [5, 6], "scansRtRange": [5.006, 5.992], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 5.5, "intensity": 6234567 }, "ticMean": 5900000, "peaksAbove1Pct": 87000, "top": [] },
+    { "rtMin": [6, 7], "scansRtRange": [6.009, 6.995], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 6.5, "intensity": 7234567 }, "ticMean": 6900000, "peaksAbove1Pct": 88000, "top": [] },
+    { "rtMin": [7, 8], "scansRtRange": [7.012, 7.998], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 7.5, "intensity": 8234567 }, "ticMean": 7900000, "peaksAbove1Pct": 89000, "top": [] },
+    { "rtMin": [8, 9], "scansRtRange": [8.015, 8.985], "scans": 59, "peaks": 342127, "ticApex": { "rtMin": 8.5, "intensity": 9234567 }, "ticMean": 8900000, "peaksAbove1Pct": 90000, "top": [{ "mz": 195.08772, "intensity": 75502577.589, "scansPresent": 56 }] },
+    { "rtMin": [9, 10], "scansRtRange": [9.001, 9.988], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 9.5, "intensity": 10234567 }, "ticMean": 9900000, "peaksAbove1Pct": 91000, "top": [{ "mz": 459.09531, "intensity": 10080744.939, "scansPresent": 59 }] },
+    { "rtMin": [10, 11], "scansRtRange": [10.005, 10.991], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 10.5, "intensity": 11234567 }, "ticMean": 10900000, "peaksAbove1Pct": 92000, "top": [] },
+    { "rtMin": [11, 12], "scansRtRange": [11.008, 11.994], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 11.5, "intensity": 12234567 }, "ticMean": 11900000, "peaksAbove1Pct": 93000, "top": [] },
+    { "rtMin": [12, 13], "scansRtRange": [12.011, 12.997], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 12.5, "intensity": 13234567 }, "ticMean": 12900000, "peaksAbove1Pct": 94000, "top": [] },
+    { "rtMin": [13, 14], "scansRtRange": [13.014, 13.984], "scans": 59, "peaks": 354000, "ticApex": { "rtMin": 13.5, "intensity": 14234567 }, "ticMean": 13900000, "peaksAbove1Pct": 95000, "top": [] },
+    { "rtMin": [14, 15], "scansRtRange": [14.0, 14.987], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 14.5, "intensity": 15234567 }, "ticMean": 14900000, "peaksAbove1Pct": 96000, "top": [] },
+    { "rtMin": [15, 16], "scansRtRange": [15.004, 15.99], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 15.5, "intensity": 16234567 }, "ticMean": 15900000, "peaksAbove1Pct": 97000, "top": [] },
+    { "rtMin": [16, 17], "scansRtRange": [16.007, 16.993], "scans": 60, "peaks": 359185, "ticApex": { "rtMin": 16.5, "intensity": 17234567 }, "ticMean": 16900000, "peaksAbove1Pct": 98000, "top": [{ "mz": 228.19603, "intensity": 165005074.234, "scansPresent": 60 }] },
+    { "rtMin": [17, 18], "scansRtRange": [17.01, 17.996], "scans": 60, "peaks": 353130, "ticApex": { "rtMin": 17.5, "intensity": 18234567 }, "ticMean": 17900000, "peaksAbove1Pct": 99000, "top": [{ "mz": 338.34275, "intensity": 773109044.75, "scansPresent": 60 }] },
+    { "rtMin": [18, 19], "scansRtRange": [18.013, 18.999], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 18.5, "intensity": 19234567 }, "ticMean": 18900000, "peaksAbove1Pct": 100000, "top": [] },
+    { "rtMin": [19, 20], "scansRtRange": [19.016, 19.986], "scans": 59, "peaks": 354000, "ticApex": { "rtMin": 19.5, "intensity": 20234567 }, "ticMean": 19900000, "peaksAbove1Pct": 101000, "top": [] },
+    { "rtMin": [20, 21], "scansRtRange": [20.003, 20.989], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 20.5, "intensity": 21234567 }, "ticMean": 20900000, "peaksAbove1Pct": 102000, "top": [] },
+    { "rtMin": [21, 22], "scansRtRange": [21.006, 21.992], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 21.5, "intensity": 22234567 }, "ticMean": 21900000, "peaksAbove1Pct": 103000, "top": [] },
+    { "rtMin": [22, 22.9952], "scansRtRange": [22.009, 22.9952], "scans": 60, "peaks": 360000, "ticApex": { "rtMin": 22.5, "intensity": 23234567 }, "ticMean": 22900000, "peaksAbove1Pct": 104000, "top": [] }
+  ],
+  "background": {
+    "criterion": "present in >=90% of scans; ranked by mean intensity per presence",
+    "binsMeetingCriterion": 4,
+    "top": [
+      { "mz": 338.34, "scansPresent": 1259, "meanIntensity": 964581.18 },
+      { "mz": 88.93, "scansPresent": 1313, "meanIntensity": 115641.73 },
+      { "mz": 100.93, "scansPresent": 1254, "meanIntensity": 113560.54 },
+      { "mz": 88.95, "scansPresent": 1243, "meanIntensity": 21454.38 }
+    ],
+    "note": "持续性不等于背景：这里只报告，不扣除；请结合切片 top 判断。"
+  },
+  "peaks": {
+    "total": 8218442,
+    "read": 8218442,
+    "perScan": { "min": 0, "median": 6000, "max": 6000 },
+    "atMaxShare": 0.9869,
+    "capSuspected": true
+  },
+  "scansInWindow": 1374,
+  "scansWithPeaks": 1373,
+  "emptyScans": 1,
+  "ticApex": { "rtMin": 17.5, "intensity": 18234567 },
+  "rowsAreProfilePoints": false,
+  "warnings": [
+    "98.7% 的扫描恰好 6000 个峰（等于中位数），疑似采集/导出端的每扫描峰数上限；峰表只承载了部分离子，缺的峰不在文件里。"
+  ],
+  "overviewPath": "C:\\work\\out\\sample_ab12cd34\\peaks_overview_09875c86.json"
+}

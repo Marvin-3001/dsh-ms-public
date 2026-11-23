@@ -11,6 +11,8 @@ import hashlib
 import json
 import math
 import platform
+import time
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +30,8 @@ from .redaction import redact_metadata, redact_path
 from .eic import extract_eic
 from .errors import MsError
 from .export import (
+    PEAKS_HEADER,
+    PeaksCsvWriter,
     write_chromatogram_catalog_csv,
     write_eic_csv,
     write_scans_csv,
@@ -44,6 +48,13 @@ from .mzml_reader import (
     spectrum_summary,
     summarize_mzml,
     tic_curve,
+)
+from .peaks import (
+    DEFAULT_MAX_SLICES,
+    DEFAULT_OVERVIEW_PPM,
+    DEFAULT_TOP_PEAKS,
+    overview as peaks_overview,
+    prepare_export,
 )
 from .msaccess import read_metadata as read_msaccess_metadata
 from .msaccess import read_run_summary, read_spectrum_table
@@ -1650,6 +1661,421 @@ class MsService:
                 for key in ("status", "mzmlPath", "elapsedS", "verification")
             }
         return result
+
+    def peaks(
+        self,
+        source: str | Path,
+        *,
+        mode: str = "overview",
+        output_dir: str | Path | None = None,
+        scan_ms_level: int | None = None,
+        rt_min: float | None = None,
+        rt_max: float | None = None,
+        mz_min: float | None = None,
+        mz_max: float | None = None,
+        min_intensity: float | None = None,
+        min_relative_percent: float | None = None,
+        slice_min: float | None = None,
+        max_slices: int = DEFAULT_MAX_SLICES,
+        top_peaks: int = DEFAULT_TOP_PEAKS,
+        overview_ppm: float = DEFAULT_OVERVIEW_PPM,
+        targets_mz: list[float] | None = None,
+        targets_ppm: float | None = None,
+        targets_tol_da: float | None = None,
+        compress: bool = False,
+        max_rows_per_file: int = 0,
+        write_csv: bool = True,
+        allow_profile: bool = False,
+        **options: object,
+    ) -> dict[str, object]:
+        """全部扫描 × 全部峰的「概览」与「选区导出」。
+
+        ``mode="overview"``（默认）只读：一遍流式遍历后回一屏切片摘要，
+        并落一个约 10 KB 的 ``peaks_overview_*.json`` 快照；不写大文件。
+        ``mode="export"`` 把选中的峰流式写成 5 列 CSV（可选 gzip / 分卷）。
+
+        两者都遵守：不扣背景、逐谱判定 centroid/profile、多级不猜。
+        """
+
+        if mode not in ("overview", "export"):
+            raise MsError(
+                "BAD_ARGUMENT",
+                f"mode 只能是 'overview' 或 'export'，收到 {mode!r}。",
+            )
+        if isinstance(scan_ms_level, bool):
+            raise MsError("BAD_MS_LEVEL", "scanMsLevel 必须是整数（1 = MS1，2 = MS2）。")
+        if scan_ms_level is not None:
+            scan_ms_level = int(scan_ms_level)
+        if rt_min is not None and rt_max is not None and float(rt_min) > float(rt_max):
+            raise MsError(
+                "BAD_ARGUMENT",
+                f"rtMin（{rt_min}）不能大于 rtMax（{rt_max}）。",
+            )
+        if mz_min is not None and mz_max is not None and float(mz_min) > float(mz_max):
+            raise MsError(
+                "BAD_ARGUMENT",
+                f"mzMin（{mz_min}）不能大于 mzMax（{mz_max}）。",
+            )
+        if min_intensity is not None and float(min_intensity) < 0:
+            raise MsError("BAD_ARGUMENT", "minIntensity 不能是负数。")
+        if min_relative_percent is not None and not (
+            0.0 <= float(min_relative_percent) <= 100.0
+        ):
+            raise MsError("BAD_ARGUMENT", "minRelativePercent 必须在 0–100 之间。")
+        if int(max_slices) < 1:
+            raise MsError("BAD_ARGUMENT", "maxSlices 至少为 1。")
+        if int(top_peaks) < 0:
+            raise MsError("BAD_ARGUMENT", "topPeaks 不能是负数。")
+        if float(overview_ppm) <= 0:
+            raise MsError("BAD_ARGUMENT", "overviewPpm 必须是正数。")
+        if int(max_rows_per_file) < 0:
+            raise MsError("BAD_ARGUMENT", "maxRowsPerFile 不能是负数。")
+        if targets_ppm is not None and float(targets_ppm) <= 0:
+            raise MsError("BAD_ARGUMENT", "targetsPpm 必须是正数。")
+        if targets_tol_da is not None and float(targets_tol_da) <= 0:
+            raise MsError("BAD_ARGUMENT", "targetsTolDa 必须是正数。")
+
+        handle, conversion = self._handle(source, output_dir, **options)
+        if mode == "overview":
+            if targets_mz or compress or int(max_rows_per_file):
+                raise MsError(
+                    "BAD_ARGUMENT",
+                    "targetsMz / compress / maxRowsPerFile 只用于 mode='export'；"
+                    "概览不落大文件。",
+                )
+            result = peaks_overview(
+                handle,
+                scan_ms_level=scan_ms_level,
+                rt_min=rt_min,
+                rt_max=rt_max,
+                mz_min=mz_min,
+                mz_max=mz_max,
+                min_intensity=min_intensity,
+                min_relative_percent=min_relative_percent,
+                slice_min=slice_min,
+                max_slices=int(max_slices),
+                top_peaks=int(top_peaks),
+                overview_ppm=float(overview_ppm),
+                allow_profile=bool(allow_profile),
+            )
+            self._attach_file_content(result, handle)
+            warnings = list(result.get("warnings") or [])
+            warnings.extend(handle.warnings)
+            warnings.extend(str(item) for item in conversion.get("warnings") or [])
+            result["warnings"] = list(dict.fromkeys(warnings))
+            result["mode"] = "overview"
+            result["query"] = {
+                "mode": "overview",
+                "scanMsLevel": scan_ms_level,
+                "rtMin": rt_min,
+                "rtMax": rt_max,
+                "mzMin": mz_min,
+                "mzMax": mz_max,
+                "minIntensity": min_intensity,
+                "minRelativePercent": min_relative_percent,
+                "sliceMin": slice_min,
+                "maxSlices": int(max_slices),
+                "topPeaks": int(top_peaks),
+                "overviewPpm": float(overview_ppm),
+                "allowProfile": bool(allow_profile),
+            }
+            signature = _query_digest(result["query"])  # type: ignore[arg-type]
+            target = (
+                derived_dir(output_dir, handle.path)
+                / f"peaks_overview_{signature}.json"
+            )
+            ensure_dir(target.parent)
+            payload = {
+                "query": result["query"],
+                "source": {
+                    "path": str(handle.path),
+                    "mtime": handle.source_mtime,
+                    "size": handle.source_size,
+                    "scans": handle.scan_count,
+                },
+                "generatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "result": result,
+            }
+            target.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+            result["overviewPath"] = str(target.resolve())
+            self._attach_conversion(result, conversion)
+            return result
+
+        plan, batches = prepare_export(
+            handle,
+            scan_ms_level=scan_ms_level,
+            rt_min=rt_min,
+            rt_max=rt_max,
+            mz_min=mz_min,
+            mz_max=mz_max,
+            min_intensity=min_intensity,
+            min_relative_percent=min_relative_percent,
+            targets=targets_mz,
+            targets_ppm=targets_ppm,
+            targets_tol_da=targets_tol_da,
+            allow_profile=bool(allow_profile),
+        )
+        plan_result: dict[str, object] = {"centroid": plan.centroid}
+        self._attach_file_content(plan_result, handle)
+
+        query = {
+            "mode": "export",
+            "scanMsLevel": plan.scan_ms_level,
+            "rtMin": rt_min,
+            "rtMax": rt_max,
+            "mzMin": mz_min,
+            "mzMax": mz_max,
+            "minIntensity": min_intensity,
+            "minRelativePercent": min_relative_percent,
+            "targetsMz": list(targets_mz or []),
+            "targetsPpm": targets_ppm,
+            "targetsTolDa": targets_tol_da,
+            "compress": bool(compress),
+            "maxRowsPerFile": int(max_rows_per_file),
+            "writeCsv": bool(write_csv),
+            "allowProfile": bool(allow_profile),
+        }
+        signature = _query_digest(query)
+        suffix = ".csv.gz" if compress else ".csv"
+        base = f"peaks_{signature}"
+        max_rows = int(max_rows_per_file)
+        parts: list[dict[str, object]] = []
+        writer: PeaksCsvWriter | None = None
+        part_rows = 0
+        rows = 0
+        peaks_read = 0
+        peaks_above = 0
+        scans_decoded = 0
+        scans_with_rows = 0
+        rt_written: list[float] | None = None
+        top_rows: list[tuple[float, float, float]] = []
+        started = time.perf_counter()
+
+        def open_part() -> None:
+            nonlocal writer, part_rows
+            index = len(parts) + 1
+            label = f"_p{index:03d}" if max_rows > 0 else ""
+            target = (
+                derived_dir(output_dir, handle.path) / f"{base}{label}{suffix}"
+            )
+            writer = PeaksCsvWriter(target, compress=bool(compress))
+            writer.__enter__()
+            part_rows = 0
+            parts.append(
+                {
+                    "part": index,
+                    "csvPath": str(target.resolve()),
+                    "rows": 0,
+                }
+            )
+
+        def close_part(error: BaseException | None = None) -> None:
+            nonlocal writer
+            if writer is None:
+                return
+            if error is None:
+                writer.__exit__(None, None, None)
+            else:
+                writer.__exit__(type(error), error, error.__traceback__)
+            parts[-1]["rows"] = writer.rows
+            writer = None
+
+        try:
+            for batch in batches:
+                scans_decoded += 1
+                peaks_read += batch.decoded_peaks
+                peaks_above += batch.peaks_above_1pct
+                if batch.mz.size:
+                    scans_with_rows += 1
+                    if rt_written is None:
+                        rt_written = [
+                            float(batch.retention_time),
+                            float(batch.retention_time),
+                        ]
+                    else:
+                        rt_written[0] = min(rt_written[0], float(batch.retention_time))
+                        rt_written[1] = max(rt_written[1], float(batch.retention_time))
+                for mz_value, intensity_value in zip(
+                    batch.mz.tolist(), batch.intensity.tolist()
+                ):
+                    if write_csv:
+                        if writer is None:
+                            open_part()
+                        elif max_rows > 0 and part_rows >= max_rows:
+                            close_part()
+                            open_part()
+                        assert writer is not None
+                        writer.write(
+                            batch.scan_index,
+                            batch.retention_time,
+                            batch.ms_level,
+                            mz_value,
+                            intensity_value,
+                        )
+                        part_rows += 1
+                    rows += 1
+                    if len(top_rows) < 5 or intensity_value > top_rows[-1][0]:
+                        top_rows.append(
+                            (
+                                float(intensity_value),
+                                float(mz_value),
+                                float(batch.retention_time),
+                            )
+                        )
+                        top_rows.sort(key=lambda item: item[0], reverse=True)
+                        del top_rows[5:]
+        except BaseException as error:  # noqa: BLE001 - 交给上层，但要先删 .partial
+            close_part(error)
+            raise
+        else:
+            if write_csv and writer is None and not parts:
+                # 空结果也要有一张只有表头的表：这样「查过、确实没有」可复核。
+                open_part()
+            close_part()
+
+        elapsed = time.perf_counter() - started
+        coverage: dict[str, object] = {
+            "subset": plan.subset,
+            "scansTotal": plan.scans_total,
+            "scansInWindow": plan.scans_in_window,
+            "scansDecoded": scans_decoded,
+            "scansWithRows": scans_with_rows,
+            "rtRangeRequested": [rt_min, rt_max],
+            "rtRangeWritten": rt_written,
+            "mzRanges": (
+                [[mz_min, mz_max]] if (mz_min is not None or mz_max is not None) else None
+            ),
+            "targets": list(targets_mz or []),
+            "peaksRead": peaks_read,
+            # 跳过扫描时 `peaksTotal` 必须是 null：窗外没解码，"总峰数"不存在。
+            "peaksTotal": None if plan.rt_filtered else peaks_read,
+            "peaksWritten": rows if write_csv else 0,
+        }
+        for part in parts:
+            csv_path = Path(str(part["csvPath"]))
+            sidecar = Path(str(csv_path) + ".query.json")
+            payload = {
+                "query": query,
+                "columns": list(PEAKS_HEADER),
+                "rowOrder": "scanIndex ascending; peaks keep the file's own order",
+                "source": {
+                    "path": str(handle.path),
+                    "mtime": handle.source_mtime,
+                    "size": handle.source_size,
+                },
+                "generatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "coverage": coverage,
+                "part": part["part"],
+                "partsTotal": len(parts),
+                "centroid": plan.centroid,
+            }
+            sidecar.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+            part["queryPath"] = str(sidecar.resolve())
+            part["bytes"] = csv_path.stat().st_size if csv_path.exists() else 0
+
+        warnings = list(handle.warnings)
+        warnings.extend(str(item) for item in conversion.get("warnings") or [])
+        if plan.subset:
+            warnings.append(
+                "这是**子集**：没写出的峰不代表不存在，不能据此下『未检出』的结论。"
+            )
+        if plan.rt_filtered:
+            warnings.append(
+                "RT 窗外的扫描没有解码，窗外峰数未知（coverage.peaksTotal=null）。"
+            )
+        if mz_min is not None or mz_max is not None or targets_mz:
+            warnings.append(
+                "m/z 窗与目标表默认不含同位素峰与加合物；要它们请自己加进 targetsMz 或放宽窗口。"
+            )
+        if min_relative_percent:
+            warnings.append(
+                "强度阈值会切掉痕量组分；做『找微量成分』时不要开。"
+            )
+        if rows == 0:
+            warnings.append(
+                "no_peaks_in_region：这组过滤条件下没有峰；表只有表头。"
+            )
+        if allow_profile and str(plan.centroid.get("state")) in ("profile", "mixed"):
+            warnings.append(
+                "allowProfile=true：rowsAreProfilePoints=true，这些行是采样点不是质心峰。"
+            )
+
+        result: dict[str, object] = {
+            "mode": "export",
+            "mzmlPath": str(handle.path),
+            "scanMsLevel": plan.scan_ms_level,
+            "scanLevelSource": plan.scan_level_source,
+            "centroid": plan.centroid,
+            "scansTotal": plan.scans_total,
+            "scansInWindow": plan.scans_in_window,
+            "scansDecoded": scans_decoded,
+            "scansWithRows": scans_with_rows,
+            "peaksRead": peaks_read,
+            "rowCount": rows,
+            "peaksWritten": rows if write_csv else 0,
+            "writeCsv": bool(write_csv),
+            "peaksAbove1Pct": peaks_above,
+            "partCount": len(parts),
+            "coverage": coverage,
+            "parts": parts,
+            "csvBytes": sum(int(part.get("bytes") or 0) for part in parts),
+            "rowsPerSecond": round(rows / elapsed, 1) if elapsed > 0 else None,
+            "elapsedS": round(elapsed, 3),
+            "regionSummary": [
+                {
+                    "mz": round(mz_value, 5),
+                    "intensity": round(intensity_value, 3),
+                    "rtMin": round(rt_value, 6),
+                }
+                for intensity_value, mz_value, rt_value in top_rows
+            ],
+            "rowsAreProfilePoints": bool(
+                allow_profile
+                and str(plan.centroid.get("state")) in ("profile", "mixed")
+            ),
+            "warnings": list(dict.fromkeys(warnings)),
+        }
+        if len(parts) == 1:
+            result["csvPath"] = parts[0]["csvPath"]
+            result["queryPath"] = parts[0]["queryPath"]
+        self._attach_file_content(result, handle)
+        self._attach_conversion(result, conversion)
+        return result
+
+    def _attach_file_content(self, result: dict[str, object], handle: object) -> None:
+        """把文件头声明的 centroid/profile 附到 `centroid.fileDeclares`。"""
+
+        centroid = result.get("centroid")
+        if not isinstance(centroid, dict):
+            return
+        try:
+            metadata = read_mzml_metadata(getattr(handle, "path"))
+            acquisition = metadata.get("acquisition") or {}
+            content = acquisition.get("fileContent") or {}
+            declares = {
+                key: content[key]
+                for key in ("centroid", "profile", "msLevelsDeclared")
+                if key in content
+            }
+            if declares:
+                centroid["fileDeclares"] = declares
+        except Exception:  # noqa: BLE001 - 头读不出不影响主结果
+            return
+
+    def _attach_conversion(
+        self, result: dict[str, object], conversion: dict[str, object]
+    ) -> None:
+        if conversion.get("status") not in (None, "input-is-mzml"):
+            result["conversion"] = {
+                key: conversion.get(key)
+                for key in ("status", "mzmlPath", "elapsedS", "verification")
+            }
 
     def eic(
         self,

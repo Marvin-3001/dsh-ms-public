@@ -9,6 +9,11 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ms_reader.errors import MsError
+from ms_reader.peaks import (
+    DEFAULT_MAX_SLICES,
+    DEFAULT_OVERVIEW_PPM,
+    DEFAULT_TOP_PEAKS,
+)
 from ms_reader.plotting import DEFAULT_PRESET
 from ms_reader.proteowizard import locate_msconvert
 from ms_reader.service import (
@@ -232,6 +237,39 @@ def op_eic(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def op_peaks(args: dict[str, Any]) -> dict[str, Any]:
+    """全部扫描 × 全部峰的概览，或按选区导出 5 列长表。"""
+
+    top_peaks = _optional(args, "topPeaks", int)
+    max_slices = _optional(args, "maxSlices", int)
+    return _SERVICE.peaks(
+        _require(args, "source", str),
+        mode=_optional(args, "mode", str) or "overview",
+        output_dir=_optional(args, "outputDir", str),
+        scan_ms_level=_optional(args, "scanMsLevel", int),
+        rt_min=_optional(args, "rtMin", (int, float)),
+        rt_max=_optional(args, "rtMax", (int, float)),
+        mz_min=_optional(args, "mzMin", (int, float)),
+        mz_max=_optional(args, "mzMax", (int, float)),
+        min_intensity=_optional(args, "minIntensity", (int, float)),
+        min_relative_percent=_optional(args, "minRelativePercent", (int, float)),
+        slice_min=_optional(args, "sliceMin", (int, float)),
+        max_slices=DEFAULT_MAX_SLICES if max_slices is None else int(max_slices),
+        top_peaks=DEFAULT_TOP_PEAKS if top_peaks is None else int(top_peaks),
+        overview_ppm=float(
+            _optional(args, "overviewPpm", (int, float)) or DEFAULT_OVERVIEW_PPM
+        ),
+        targets_mz=_optional_list(args, "targetsMz"),
+        targets_ppm=_optional(args, "targetsPpm", (int, float)),
+        targets_tol_da=_optional(args, "targetsTolDa", (int, float)),
+        compress=bool(args.get("compress", False)),
+        max_rows_per_file=int(_optional(args, "maxRowsPerFile", int) or 0),
+        write_csv=bool(args.get("writeCsv", True)),
+        allow_profile=bool(args.get("allowProfile", False)),
+        **_convert_options(args),
+    )
+
+
 def op_plot(args: dict[str, Any]) -> dict[str, Any]:
     """把已算好的 TIC / 谱图画成图片（PNG/SVG/PDF）+ sidecar。"""
 
@@ -289,6 +327,7 @@ OPERATIONS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "spectrum": op_spectrum,
     "scans": op_scans,
     "eic": op_eic,
+    "peaks": op_peaks,
     "plot": op_plot,
     "close": op_close,
 }

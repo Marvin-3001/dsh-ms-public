@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import csv
+import gzip
+import os
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -371,3 +373,70 @@ def write_scans_csv(path: str | Path, records: Sequence[dict[str, object]]) -> s
             None,
         ),
     )
+
+
+#: 全峰长表的固定列。列序与格式是契约：下游脚本只写一个解析器。
+PEAKS_HEADER = ("scanIndex", "retentionTimeMin", "msLevel", "mz", "intensity")
+
+
+class PeaksCsvWriter:
+    """流式写全峰长表：一行一行写，从不把整表留在内存里。
+
+    写 ``<目标>.partial``，**全部成功关闭后**才 :func:`os.replace` 到最终名；
+    中途异常时删掉临时文件。这样「最终名存在」等价于「这是一张完整的表」。
+    """
+
+    def __init__(self, path: str | Path, *, compress: bool = False) -> None:
+        self.path = Path(path)
+        self.compress = bool(compress)
+        self.partial = self.path.with_name(self.path.name + ".partial")
+        self.rows = 0
+        self._stream: object | None = None
+        self._writer: Any = None
+
+    def __enter__(self) -> "PeaksCsvWriter":
+        ensure_dir(self.path.parent)
+        if self.compress:
+            self._stream = gzip.open(
+                self.partial, "wt", encoding="utf-8", newline=""
+            )
+        else:
+            self._stream = self.partial.open("w", encoding="utf-8", newline="")
+        self._writer = csv.writer(self._stream)
+        self._writer.writerow(PEAKS_HEADER)
+        return self
+
+    def write(
+        self,
+        scan_index: int,
+        retention_time: float,
+        ms_level: int,
+        mz: float,
+        intensity: float,
+    ) -> None:
+        assert self._writer is not None
+        self._writer.writerow(
+            (
+                int(scan_index),
+                RETENTION_TIME_FORMAT % float(retention_time),
+                int(ms_level),
+                MZ_FORMAT % float(mz),
+                INTENSITY_FORMAT % float(intensity),
+            )
+        )
+        self.rows += 1
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> bool:
+        if self._stream is not None:
+            self._stream.close()  # type: ignore[attr-defined]
+        if exc_type is not None:
+            self._discard()
+            return False
+        os.replace(self.partial, self.path)
+        return False
+
+    def _discard(self) -> None:
+        try:
+            self.partial.unlink()
+        except FileNotFoundError:
+            pass

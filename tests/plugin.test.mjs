@@ -21,7 +21,7 @@ import { buildTools } from '../lib/tools.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-/** The eight tools this plugin must contribute, in registration order. */
+/** The nine tools this plugin must contribute, in registration order. */
 const EXPECTED_TOOLS = [
   'ms_probe',
   'ms_convert',
@@ -29,6 +29,7 @@ const EXPECTED_TOOLS = [
   'ms_chromatogram',
   'ms_spectrum',
   'ms_scans',
+  'ms_peaks',
   'ms_eic',
   'ms_plot',
 ]
@@ -65,10 +66,10 @@ test('plugin identity and injected services', () => {
   assert.deepEqual(inject, ['tools', 'subprocess'])
 })
 
-test('apply registers exactly the eight spectrum tools', () => {
+test('apply registers exactly the nine spectrum tools', () => {
   const { tools, diagnostics } = registerPlugin()
   assert.deepEqual(tools.map((tool) => tool.name), EXPECTED_TOOLS)
-  assert.match(diagnostics.join('\n'), /registered 8 tools/)
+  assert.match(diagnostics.join('\n'), /registered 9 tools/)
 })
 
 test('every definition is complete and declares a JSON output schema', () => {
@@ -184,10 +185,29 @@ test('ms_eic takes one ion, and refuses to invent an ms level', () => {
   assert.ok(!('retentionTimeMin' in properties))
 })
 
+test('ms_peaks defaults to a read-only overview and keeps scanMsLevel apart from msLevel', () => {
+  const { tools } = registerPlugin()
+  const peaks = tools.find((tool) => tool.name === 'ms_peaks')
+  const properties = peaks.parameters.properties
+  assert.deepEqual(properties.mode.enum, ['overview', 'export'])
+  assert.equal(properties.scanMsLevel.type, 'integer')
+  assert.match(properties.scanMsLevel.description, /NOT the conversion parameter/)
+  // 同一个 objects 里必须同时存在两个不同的 `msLevel`：读层的 integer 叫 scanMsLevel，
+  // 转换层的 int_set 仍叫 msLevel（string）。名字撞了就会把整数转发给 msconvert。
+  assert.equal(properties.msLevel.type, 'string')
+  assert.equal(properties.targetsMz.type, 'array')
+  assert.equal(properties.targetsMz.items.type, 'number')
+  assert.equal(properties.allowProfile.type, 'boolean')
+  assert.equal(properties.maxRowsPerFile.type, 'integer')
+  // 默认操作在 worker 里（overview），schema 不把 mode 设成 required。
+  assert.ok(!peaks.parameters.required.includes('mode'))
+  assert.match(peaks.description, /never subtracted/)
+})
+
 test('Thermo-only conversion switches are exposed on the converting tools', () => {
   const { tools } = registerPlugin()
   const byName = new Map(tools.map((tool) => [tool.name, tool]))
-  for (const toolName of ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_eic']) {
+  for (const toolName of ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_peaks', 'ms_eic']) {
     const properties = byName.get(toolName).parameters.properties
     assert.equal(properties.simAsSpectra.type, 'boolean', `${toolName} needs simAsSpectra`)
     assert.equal(properties.srmAsSpectra.type, 'boolean', `${toolName} needs srmAsSpectra`)
@@ -197,7 +217,7 @@ test('Thermo-only conversion switches are exposed on the converting tools', () =
 test('every tool that can convert exposes the same conversion knobs', () => {
   const { tools } = registerPlugin()
   for (const tool of tools) {
-    const shared = ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_eic', 'ms_plot']
+    const shared = ['ms_convert', 'ms_tic', 'ms_spectrum', 'ms_scans', 'ms_peaks', 'ms_eic', 'ms_plot']
     if (!shared.includes(tool.name)) continue
     for (const knob of ['peakPicking', 'thresholdMode', 'thresholdValue', 'thresholdOrientation', 'keepMsLevels', 'msconvertPath', 'timeoutS']) {
       assert.ok(knob in tool.parameters.properties, `${tool.name} is missing ${knob}`)
@@ -680,6 +700,99 @@ test('render shows the transition count when the worker counted it', () => {
   assert.match(headline, /46 transitions/)
 })
 
+test('render names the slice layout and the suspected per-scan cap', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_peaks')
+  const value = fixture('peaks_overview')
+  const blocks = tool.output.render({ source: 'x.mzML' }, value)
+  const headline = blocks[0].text.split('\n')[0]
+
+  assert.match(headline, /Peaks overview: 1374 scans \(MS1\)/)
+  assert.match(headline, /23 slices x 1 min/)
+  assert.match(headline, /cap suspected/)
+  // 概览必须把切片真正送出去：通用 renderValue 会把 12.8k 的 `slices` 整键删掉，
+  // 模型只剩标题。这条钉住"切片行还在"。
+  assert.match(blocks[0].text, /365\.1050/)
+  assert.match(blocks[0].text, /^slices:$/m)
+  assert.doesNotMatch(blocks[0].text, /omitted 1 key/)
+  // 概览必须把「背景只报告、不扣除」写在返回里，而不是只在 README。
+  assert.match(blocks[0].text, /reported, never subtracted/)
+})
+
+test('render points a peaks export at the CSV and the row count', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_peaks')
+  const value = fixture('peaks_export')
+  const headline = tool.output.render({ source: 'x.mzML' }, value)[0].text.split('\n')[0]
+
+  assert.match(headline, /Peaks export: 241086 rows \/ 299 scans/)
+  assert.match(headline, /peaks_76f6dae1\.csv/)
+})
+
+test('render counts the parts when an export was split', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_peaks')
+  const value = {
+    ...fixture('peaks_export'),
+    partCount: 3,
+    parts: [{ part: 1, rows: 2 }],
+    writeCsv: true,
+  }
+  delete value.csvPath
+  const headline = tool.output.render({ source: 'x.mzML' }, value)[0].text.split('\n')[0]
+
+  assert.match(headline, /3 parts/)
+  assert.doesNotMatch(headline, /writeCsv=false/)
+})
+
+test('render explains a multi-level overview and asks for scanMsLevel', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_peaks')
+  const value = {
+    mode: 'overview',
+    scanCount: 2,
+    scanMsLevel: null,
+    scanLevelSource: 'ambiguous',
+    levels: [
+      { level: 1, scans: 1, rtRangeMin: [0.1, 0.1] },
+      { level: 2, scans: 1, rtRangeMin: [1.2, 1.2] },
+    ],
+    slices: null,
+    slicesOmitted: 'MULTIPLE_MS_LEVELS',
+    hint: '先用 scanMsLevel 指定一级',
+    warnings: [],
+  }
+  const text = tool.output.render({ source: 'x.mzML' }, value)[0].text
+
+  assert.match(text.split('\n')[0], /multiple ms levels: choose scanMsLevel/)
+  assert.match(text, /MS1 1 scans/)
+  assert.match(text, /slices omitted: MULTIPLE_MS_LEVELS/)
+  assert.match(text, /hint:/)
+})
+
+test('ms_peaks forwards scanMsLevel as a read filter, never as the conversion msLevel', async () => {
+  const bridge = recordingBridge()
+  const tool = buildTools(bridge, undefined).find((entry) => entry.name === 'ms_peaks')
+  await tool.execute(
+    { source: 'C:/data/sample.mzML', mode: 'export', scanMsLevel: 2, targetsMz: [100.05] },
+    inSession(WORKSPACE),
+  )
+  const args = bridge.calls[0].args
+  assert.equal(args.scanMsLevel, 2)
+  assert.equal('msLevel' in args, false)
+  assert.deepEqual(args.targetsMz, [100.05])
+  assert.equal(args.mode, 'export')
+  // 会话内默认落到 <workspace>/output/dsh-ms。
+  assert.equal(args.outputDir, join(WORKSPACE, 'output', 'dsh-ms'))
+})
+
+test('ms_peaks omits mode when the caller did not choose one', async () => {
+  const bridge = recordingBridge()
+  const tool = buildTools(bridge, undefined).find((entry) => entry.name === 'ms_peaks')
+  await tool.execute({ source: 'C:/data/sample.mzML' }, inSession(WORKSPACE))
+  assert.equal('mode' in bridge.calls[0].args, false)
+})
+
 test('every renderer stays within the context budget on real payloads', () => {
   const { tools } = registerPlugin()
   const payloads = {
@@ -689,6 +802,7 @@ test('every renderer stays within the context budget on real payloads', () => {
     ms_chromatogram: 'chromatogram_list',
     ms_spectrum: 'spectrum',
     ms_scans: 'scans',
+    ms_peaks: 'peaks_overview',
     ms_eic: 'eic',
     ms_plot: 'plot',
   }
@@ -716,8 +830,8 @@ test('a nonexistent configured interpreter fails at composition, not at first ca
 /**
  * A bridge stub that records the arguments of every worker call.
  * @returns {{calls: object[], probe: Function, convert: Function, tic: Function,
- *   chromatogram: Function, spectrum: Function, scans: Function, eic: Function,
- *   plot: Function}} the recorded calls and the eight worker entry points.
+ *   chromatogram: Function, spectrum: Function, scans: Function, peaks: Function,
+ *   eic: Function, plot: Function}} the recorded calls and the nine worker entry points.
  */
 function recordingBridge() {
   const calls = []
@@ -733,6 +847,7 @@ function recordingBridge() {
     chromatogram: record('chromatogram'),
     spectrum: record('spectrum'),
     scans: record('scans'),
+    peaks: record('peaks'),
     eic: record('eic'),
     plot: record('plot'),
   }

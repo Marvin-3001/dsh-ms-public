@@ -1,0 +1,66 @@
+{
+  "mode": "export",
+  "mzmlPath": "C:\\work\\out\\sample.mzML",
+  "scanMsLevel": 1,
+  "scanLevelSource": "auto",
+  "centroid": {
+    "state": "centroid",
+    "scansCentroid": 1374,
+    "scansProfile": 0,
+    "scansNeither": 0,
+    "scans": 1374,
+    "source": "per-spectrum cvParam MS:1000127/MS:1000128",
+    "fileDeclares": { "centroid": true, "profile": true, "msLevelsDeclared": [1] }
+  },
+  "scansTotal": 1374,
+  "scansInWindow": 299,
+  "scansDecoded": 299,
+  "scansWithRows": 299,
+  "peaksRead": 1782127,
+  "rowCount": 241086,
+  "peaksWritten": 241086,
+  "writeCsv": true,
+  "peaksAbove1Pct": 1782127,
+  "partCount": 1,
+  "csvPath": "C:\\work\\out\\sample_ab12cd34\\peaks_76f6dae1.csv",
+  "queryPath": "C:\\work\\out\\sample_ab12cd34\\peaks_76f6dae1.csv.query.json",
+  "csvBytes": 9199928,
+  "rowsPerSecond": 250974.3,
+  "elapsedS": 0.961,
+  "parts": [
+    {
+      "part": 1,
+      "csvPath": "C:\\work\\out\\sample_ab12cd34\\peaks_76f6dae1.csv",
+      "rows": 241086,
+      "queryPath": "C:\\work\\out\\sample_ab12cd34\\peaks_76f6dae1.csv.query.json",
+      "bytes": 9199928
+    }
+  ],
+  "coverage": {
+    "subset": true,
+    "scansTotal": 1374,
+    "scansInWindow": 299,
+    "scansDecoded": 299,
+    "scansWithRows": 299,
+    "rtRangeRequested": [7, 12],
+    "rtRangeWritten": [7.0119, 11.995],
+    "mzRanges": [[150, 500]],
+    "targets": [],
+    "peaksRead": 1782127,
+    "peaksTotal": null,
+    "peaksWritten": 241086
+  },
+  "regionSummary": [
+    { "mz": 195.08772, "intensity": 75502577.589, "rtMin": 8.5 },
+    { "mz": 459.09531, "intensity": 10080744.939, "rtMin": 9.5 },
+    { "mz": 193.0497, "intensity": 13188459.356, "rtMin": 12.5 },
+    { "mz": 149.02372, "intensity": 8273593.754, "rtMin": 11.5 },
+    { "mz": 291.08643, "intensity": 7467346.401, "rtMin": 10.5 }
+  ],
+  "rowsAreProfilePoints": false,
+  "warnings": [
+    "这是**子集**：没写出的峰不代表不存在，不能据此下『未检出』的结论。",
+    "RT 窗外的扫描没有解码，窗外峰数未知（coverage.peaksTotal=null）。",
+    "m/z 窗与目标表默认不含同位素峰与加合物；要它们请自己加进 targetsMz 或放宽窗口。"
+  ]
+}

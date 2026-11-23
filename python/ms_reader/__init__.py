@@ -40,6 +40,8 @@ from .converter import (
 from .d_metadata import read_d_metadata
 from .errors import MsError
 from .export import (
+    PEAKS_HEADER,
+    PeaksCsvWriter,
     write_chromatogram_catalog_csv,
     write_rows_csv,
     write_scans_csv,
@@ -68,6 +70,12 @@ from .mzml_reader import (
 from .msaccess import clear_cache as clear_msaccess_cache
 from .msaccess import read_run_summary, read_spectrum_table
 from .paths import default_output_dir, derived_dir, resolve_output_dir
+from .peaks import (
+    centroid_inventory,
+    centroid_state,
+    overview,
+    prepare_export,
+)
 from .proteowizard import find_msaccess
 from .service import MsService
 
@@ -77,9 +85,13 @@ __all__ = [
     "MsService",
     "MzmlCache",
     "MzmlHandle",
+    "PEAKS_HEADER",
+    "PeaksCsvWriter",
     "SourceFormat",
     "build_filter_args",
     "catalog",
+    "centroid_inventory",
+    "centroid_state",
     "clear_msaccess_cache",
     "convert_d_to_mzml",
     "convert_to_mzml",
@@ -99,6 +111,8 @@ __all__ = [
     "merge_spectra",
     "mzml_output_path",
     "nearest_index",
+    "overview",
+    "prepare_export",
     "prepare_spectrum",
     "read_d_metadata",
     "read_run_summary",

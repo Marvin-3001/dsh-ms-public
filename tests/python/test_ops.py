@@ -143,6 +143,74 @@ class OpChromatogramTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "BAD_ARGUMENT_TYPE")
 
 
+class OpPeaksTests(unittest.TestCase):
+    """``op_peaks`` 的键名映射、默认值与读/转换两级级数的分离。"""
+
+    def _capture(self, args: dict) -> dict:
+        captured: dict[str, object] = {}
+
+        class StubService:
+            def peaks(self, source, **kwargs):
+                captured["source"] = source
+                captured.update(kwargs)
+                return {"mode": "stub"}
+
+        with patch.object(ops, "_SERVICE", StubService()):
+            result = ops.op_peaks(args)
+        self.assertEqual(result["mode"], "stub")
+        return captured
+
+    def test_the_overview_defaults_are_stable(self) -> None:
+        captured = self._capture({"source": "x.mzML"})
+
+        self.assertEqual(captured["mode"], "overview")
+        self.assertEqual(captured["max_slices"], 24)
+        self.assertEqual(captured["top_peaks"], 5)
+        self.assertEqual(captured["overview_ppm"], 10.0)
+        self.assertTrue(captured["write_csv"])
+        self.assertFalse(captured["compress"])
+        self.assertFalse(captured["allow_profile"])
+        self.assertIsNone(captured["scan_ms_level"])
+        # 转换层的 msLevel 不能被读层参数顶掉：两者在 ops 里是两条独立的键。
+        self.assertIsNone(captured["ms_level"])
+
+    def test_export_arguments_reach_the_service(self) -> None:
+        captured = self._capture(
+            {
+                "source": "x.mzML",
+                "mode": "export",
+                "scanMsLevel": 2,
+                "rtMin": 7,
+                "rtMax": 12,
+                "targetsMz": [100.5, 200.5],
+                "targetsPpm": 15,
+                "maxRowsPerFile": 100,
+                "allowProfile": True,
+                "topPeaks": 0,
+            }
+        )
+
+        self.assertEqual(captured["mode"], "export")
+        self.assertEqual(captured["scan_ms_level"], 2)
+        self.assertEqual(captured["rt_min"], 7)
+        self.assertEqual(captured["rt_max"], 12)
+        self.assertEqual(captured["targets_mz"], [100.5, 200.5])
+        self.assertEqual(captured["targets_ppm"], 15)
+        self.assertEqual(captured["max_rows_per_file"], 100)
+        self.assertTrue(captured["allow_profile"])
+        # 0 是合法值（不返回切片峰），不能被 `or 默认值` 悄悄改成 5。
+        self.assertEqual(captured["top_peaks"], 0)
+        self.assertIsNone(captured["ms_level"])
+
+    def test_op_peaks_requires_a_source(self) -> None:
+        from ms_reader.errors import MsError
+
+        with self.assertRaises(MsError) as caught:
+            ops.op_peaks({})
+
+        self.assertEqual(caught.exception.code, "MISSING_ARGUMENT")
+
+
 class OpPingTests(unittest.TestCase):
     def test_ping_reports_msconvert_facts(self) -> None:
         # 握手时要能顺带说清"这台机器能不能转"：只报事实，不因为缺工具而失败。

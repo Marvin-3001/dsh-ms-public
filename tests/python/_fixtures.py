@@ -426,6 +426,7 @@ def _normalise_spectrum(spec: object) -> dict[str, object]:
             "ms_level": int(spec.get("ms_level", 1)),
             "precursor": spec.get("precursor"),
             "scan_window": spec.get("scan_window"),
+            "centroid": spec.get("centroid"),
         }
     retention_time, mz, intensity = spec  # type: ignore[misc]
     return {
@@ -434,6 +435,7 @@ def _normalise_spectrum(spec: object) -> dict[str, object]:
         "ms_level": 1,
         "precursor": None,
         "scan_window": None,
+        "centroid": None,
     }
 
 
@@ -477,9 +479,22 @@ def _spectrum_xml(index: int, spec: dict[str, object]) -> str:
             "</scanWindow></scanWindowList></scan></scanList>"
         )
 
+    centroid = spec.get("centroid")
+    if centroid is True:
+        centroid_xml = (
+            '<cvParam cvRef="MS" accession="MS:1000127" name="centroid spectrum" value=""/>'
+        )
+    elif centroid is False:
+        centroid_xml = (
+            '<cvParam cvRef="MS" accession="MS:1000128" name="profile spectrum" value=""/>'
+        )
+    else:
+        centroid_xml = ""
+
     return (
         f'<spectrum index="{index}" id="scan={index + 1}" defaultArrayLength="{len(peaks)}">'
         f'<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="{ms_level}"/>'
+        f"{centroid_xml}"
         f'<cvParam cvRef="MS" accession="MS:1000016" name="scan start time" '
         f'value="{retention_time}" unitCvRef="UO" unitAccession="UO:0000031" unitName="minute"/>'
         f"{precursor_xml}"
@@ -550,8 +565,10 @@ def make_mzml(
 
     :param path: 目标文件。
     :param spectra: 每项要么是 ``(retention_time, mz, intensity)`` 三元组（单峰 MS1 的简写），
-        要么是字典 ``{"rt", "peaks": [(mz, intensity), …], "ms_level"?, "precursor"?}``，
-        其中 ``precursor`` 是 ``{"mz", "ce"}``。字典形式用来造 MS2 与多峰谱。
+        要么是字典 ``{"rt", "peaks": [(mz, intensity), …], "ms_level"?, "precursor"?,
+        "centroid"?}``，其中 ``precursor`` 是 ``{"mz", "ce"}``。字典形式用来造 MS2 与多峰谱；
+        ``centroid=True`` 写逐谱 ``MS:1000127``，``False`` 写 ``MS:1000128``，缺省两条都不写
+        （即"文件没声明"，用来测 unknown）。
     :param chromatograms: 每项是 ``{id, time, intensity, q1?, q3?, ce?, type_accession?,
         type_name?, unit?}``；``id=None`` 表示故意漏掉 id（测"坏条目"分支）。
     :param with_empty_spectrum_list: 写出 ``<spectrumList count="0"/>``。这一档与"根本没有

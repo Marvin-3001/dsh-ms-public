@@ -1,8 +1,8 @@
 # dsh-ms
 
 厂商质谱原始数据到 mzML 的转换、TIC 提取、按保留时间读取质谱、按离子提取色谱（EIC）、
-读取 mzML 的 `chromatogramList`（MRM/SRM 与 SIM 的 transition 就在那里），
-以及把 TIC / 谱图画成图片，作为八个工具提供给
+读取 mzML 的 `chromatogramList`（MRM/SRM 与 SIM 的 transition 就在那里）、
+全部扫描 × 全部峰的时间切片概览与选区落盘，以及把 TIC / 谱图画成图片，作为九个工具提供给
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。
 
 当前支持 **安捷伦 MassHunter `.d`** 与 **Thermo `.raw`**；输入格式按**内容**识别，
@@ -24,8 +24,13 @@
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC、**逐谱母离子信息**、**扫描条件**（filter string / 注入时间 / 分辨率 / 扫描窗口）与**单点 MS2 的 transition 身份**（`basePeakMz` / `transitionId`），完整表格落盘 CSV |
+| `ms_peaks` | 全部扫描 × 全部峰的**概览**与**选区导出**。默认 `mode=overview` 只读：一遍流式遍历后给一屏时间切片（每段峰数、TIC apex/mean、最强峰及其跨扫描出现次数），附**持久离子列表（只报告、不扣除）**与**逐谱 centroid/profile 判定**，并落一份约 30 KB 的 `peaks_overview_*.json` 快照；概览不写大文件。`mode=export` 按 `rtMin`/`rtMax`、`mzMin`/`mzMax`、`minIntensity`/`minRelativePercent` 或 `targetsMz` 把选中的峰流式写成固定 5 列 CSV（`scanIndex,retentionTimeMin,msLevel,mz,intensity`；行序按扫描、不重排），可选 gzip 与按扫描边界分卷，`coverage.peaksTotal` 在跳过扫描时为 `null`。多级文件省略 `scanMsLevel` 时概览只给级数清单、导出拒答；逐谱声明 profile 的文件默认拒答（`allowProfile=true` 放行并标 `rowsAreProfilePoints`） |
 | `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`scanMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
 | `ms_plot` | 把**已经算好的** TIC 或一张质谱画成图片（`png` 默认，可选 `svg`/`pdf`），落盘 `<图>.plot.json` sidecar。数值取自 `ms_tic` / `ms_spectrum` 调的同一批函数，**不重算**；呈现由 `preset`（`default`/`compact`/`publication`）+ 白名单 `style` 决定，未知键**报错**而不是忽略；退化输入（0 点、全零强度）报错，不产空白图。需要装 `matplotlib`，没装时**只有这一个工具不可用** |
+
+`ms_peaks` 的切片峰数、TIC 与 top 峰都按**同一组过滤后的峰**计算（top 的强度是
+**切片内该 m/z 簇的强度和**，不是单谱峰高）；`peaks.read` 是过滤前的解码总数，
+两者不等就说明 `minIntensity` / `minRelativePercent` 起了作用。
 
 转换完整性的判据一律来自厂商自己，而不是我们转出来的 mzML：安捷伦读 `AcqData/MSTS.xml` 的
 `NumOfScans`；其他厂商用 ProteoWizard 自带的 `msaccess -x spectrum_table` 逐谱清单。
@@ -273,6 +278,13 @@ ms_tic       source=C:\data\sample.d   sourceKind=spectra   topN=5
 ms_spectrum  source=C:\data\sample.d   retentionTimeMin=1.25   mode=apex   mzMin=100   mzMax=1000
 ms_scans     source=C:\data\sample.d   stride=10
 
+# 先看一屏：哪一段、哪些 m/z 值得放大（只读；不写大文件）
+ms_peaks     source=C:\data\sample.d
+# 再按概览给出的切片地址落盘：固定 5 列长表，只写这一段
+ms_peaks     source=C:\data\sample.d   mode=export   rtMin=7   rtMax=12   mzMin=150   mzMax=500   minRelativePercent=1
+# 已知目标离子（窄带取并集）或大表按扫描边界分卷
+ms_peaks     source=C:\data\sample.d   mode=export   targetsMz=[100.05,459.0922]   targetsPpm=10   maxRowsPerFile=200000
+
 ms_probe     source=D:\thermo\sample.raw
 ms_convert   source=D:\thermo\sample.raw
 ms_spectrum  source=D:\thermo\sample.raw   retentionTimeMin=6.74   mode=apex   mzMin=100   mzMax=600
@@ -384,12 +396,29 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
 - **插件通过自身子进程写文件，不经过 `dsh` 的文件沙箱**。worker 是普通子进程，写哪里由 Python
   决定，所以 `outputDir` 的语义（而不是沙箱策略）才是控制点。
 - **不做同位素识别**。需要时新增工具并复用 `python/ms_reader/` 的读取层，而不是塞进现有工具。
+- **`ms_peaks` 的概览不扣背景**：按"≥90% 扫描出现"取到的持久离子只**列出来**，不参与扣除。
+  真实数据里持续出现的峰不一定是背景；
+  按"持续出现"扣背景可能删掉真信号。**持续性 ≠ 背景。**
+- **只有 `ms_peaks` 检查逐谱 centroid/profile 声明**：`ms_spectrum` / `ms_scans` / `ms_eic` 仍按
+  文件里写出的点读取，不判定、不拒答。`ms_peaks` 默认拒答逐谱声明为 profile（或 mixed）的文件；
+  `allowProfile=true` 时照读，但返回值与 sidecar 都标 `rowsAreProfilePoints=true`（那些行是采样点，
+  不是质心峰）。文件头的 `fileContent` 不作判据——它可能同时声明 centroid 与 profile。
+- **`ms_peaks` 的"每扫描峰数顶格"是检测，不是归因**：多数扫描恰好达到同一峰数上限时会给 warning。
+  这个上限可能来自厂商质心化/导出端，不是
+  msconvert 截的；**缺的峰不在这份 `.d` 的峰表里**，要恢复得从 profile 用 `cwt` 重质心
+  （插件目前没有暴露 `peakSpace`/`snr`，只能走 msconvert 命令行）。其他厂商/文件不套用这个结论：
+  工具只检测"众数 = 6000 且占比 ≥90%"这个形状，原因要自己查。
+- **`ms_peaks` 的概览与导出是两次调用**：概览只回摘要；要数据必须再给 `mode=export` 与选区。
+  多级文件省略 `scanMsLevel` 时概览只回级数清单（要先指定一级才有切片），导出直接拒答——
+  与 `ms_eic` 的规则一致，不猜级数。
+- **`ms_peaks` 的 CSV 是 5 列、无峰面积、无基线、未归一化、未扣空白**：它只回答"有哪些峰"，
+  不是定量结果；行序按 `scanIndex` 升序、扫描内保持文件原始顺序。
 - **绘图只有 `ms_plot` 一个入口，它只画已经算好的数组**：不做峰面积、不做基线、不平滑、不做峰检测；
   图片也**不会**被任何后续工具读回来当数据（要数据用 CSV）。它的样式自由度被刻意收窄：
   `preset` 三档 + 白名单 `style`（`figsize` / `fontSize` / `lineWidth` / `xLimits` / `yLimits` /
   `colorPrimary` 等），**未知键直接报错**——静默忽略会让人以为样式生效了。白名单之外的画法请自己读 CSV 画。
 - **`ms_plot` 依赖 `matplotlib`**（`requirements.txt` 里已钉版本）。没装时只有这一个工具报
-  `PLOT_BACKEND_MISSING`，其余七个工具照常。图里的英文标签用 DejaVu；**中文需要本机有 CJK 字体**，
+  `PLOT_BACKEND_MISSING`，其余八个工具照常。图里的英文标签用 DejaVu；**中文需要本机有 CJK 字体**，
   否则显示为方框——sidecar 里的 `figure.fontFile` 记录实际命中的字体文件，用来区分"字体没命中"与别的问题。
   默认配置目录放在 `<outputDir>/_mplconfig`（`MPLCONFIGDIR` 可覆盖），不去写用户目录。
 - **PNG 的字节不保证跨版本一致**，所以"同一份数据重跑得到同一张图"是由 `<图>.plot.json` 兑现的：
