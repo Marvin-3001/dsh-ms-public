@@ -1794,6 +1794,7 @@ class MsService:
                     "scans": handle.scan_count,
                 },
                 "generatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "conversion": self._conversion_block(conversion),
                 "result": result,
             }
             target.write_text(
@@ -1971,6 +1972,7 @@ class MsService:
                 "part": part["part"],
                 "partsTotal": len(parts),
                 "centroid": plan.centroid,
+                "conversion": self._conversion_block(conversion),
             }
             sidecar.write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
@@ -2071,11 +2073,20 @@ class MsService:
     def _attach_conversion(
         self, result: dict[str, object], conversion: dict[str, object]
     ) -> None:
-        if conversion.get("status") not in (None, "input-is-mzml"):
-            result["conversion"] = {
-                key: conversion.get(key)
-                for key in ("status", "mzmlPath", "elapsedS", "verification")
-            }
+        block = self._conversion_block(conversion)
+        if block is not None:
+            result["conversion"] = block
+
+    @staticmethod
+    def _conversion_block(conversion: dict[str, object]) -> dict[str, object] | None:
+        """把转换结果裁成工具返回值与 sidecar 共用的那一小块。"""
+
+        if conversion.get("status") in (None, "input-is-mzml"):
+            return None
+        return {
+            key: conversion.get(key)
+            for key in ("status", "mzmlPath", "elapsedS", "verification")
+        }
 
     def eic(
         self,

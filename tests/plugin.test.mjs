@@ -745,8 +745,44 @@ test('render counts the parts when an export was split', () => {
   assert.doesNotMatch(headline, /writeCsv=false/)
 })
 
-test('render explains a multi-level overview and asks for scanMsLevel', () => {
+test('render counts the analyzed level, not the whole file, when a level was chosen', () => {
+  // 现场：`.d` 有 56 张谱、其中 MS1 只有 11 张；传 scanMsLevel=1 后标题写成
+  // "56 scans (MS1)"，把总谱数说成了这一级的谱数。标题必须用 scansInWindow。
   const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_peaks')
+  const value = {
+    ...fixture('peaks_overview'),
+    scanCount: 56,
+    scansInWindow: 11,
+    scanMsLevel: 1,
+    scanLevelSource: 'explicit',
+    levels: [
+      { level: 1, scans: 11, rtRangeMin: [0.0455, 0.8966] },
+      { level: 2, scans: 45, rtRangeMin: [0.0962, 0.981] },
+    ],
+  }
+  const headline = tool.output.render({ source: 'x.d' }, value)[0].text.split('\n')[0]
+
+  assert.match(headline, /Peaks overview: 11 scans \(MS1 of 56 total\)/)
+})
+
+test('render reports the conversion on a vendor-raw overview', () => {
+  const { tools } = registerPlugin()
+  const tool = tools.find((entry) => entry.name === 'ms_peaks')
+  const value = {
+    ...fixture('peaks_overview'),
+    conversion: {
+      status: 'converted',
+      elapsedS: 1.2,
+      verification: { matches: true, actualScans: 56 },
+    },
+  }
+  const text = tool.output.render({ source: 'x.d' }, value)[0].text
+
+  assert.match(text, /conversion: converted \(1\.2 s\), 56 scans verified/)
+})
+
+test('render explains a multi-level overview and asks for scanMsLevel', () => {  const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_peaks')
   const value = {
     mode: 'overview',

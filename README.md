@@ -413,6 +413,10 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   与 `ms_eic` 的规则一致，不猜级数。
 - **`ms_peaks` 的 CSV 是 5 列、无峰面积、无基线、未归一化、未扣空白**：它只回答"有哪些峰"，
   不是定量结果；行序按 `scanIndex` 升序、扫描内保持文件原始顺序。
+- **`ms_peaks` 的 5 列不带母离子/电荷/碰撞能**：MS2 的碎片不能直接从这张表归属母离子；
+  要归属请按 `scanIndex` 连接 `ms_scans` 的 `precursorMz` / `precursorCharge` /
+  `collisionEnergy`（`ms_scans` 没有 m/z 数组，连接是唯一路径）。后续版本可能加
+  `includePrecursor` 可选列。
 - **绘图只有 `ms_plot` 一个入口，它只画已经算好的数组**：不做峰面积、不做基线、不平滑、不做峰检测；
   图片也**不会**被任何后续工具读回来当数据（要数据用 CSV）。它的样式自由度被刻意收窄：
   `preset` 三档 + 白名单 `style`（`figsize` / `fontSize` / `lineWidth` / `xLimits` / `yLimits` /

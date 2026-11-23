@@ -272,6 +272,22 @@ class PeaksTests(unittest.TestCase):
         json.dumps(overview)
         json.dumps(exported)
 
+    def test_conversion_block_is_kept_for_vendor_input_and_dropped_for_mzml(self) -> None:
+        self.assertIsNone(MsService._conversion_block({"status": "input-is-mzml"}))
+        block = MsService._conversion_block(
+            {
+                "status": "converted",
+                "mzmlPath": "x.mzML",
+                "elapsedS": 1.2,
+                "verification": {"matches": True, "actualScans": 56},
+                "warnings": ["not in the tool block"],
+            }
+        )
+        assert block is not None
+        self.assertEqual(
+            set(block), {"status", "mzmlPath", "elapsedS", "verification"}
+        )
+
     def test_scan_ms_level_must_be_a_positive_integer(self) -> None:
         path = self.write()
         with self.assertRaises(MsError) as caught:
