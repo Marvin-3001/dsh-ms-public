@@ -189,8 +189,11 @@ test('ms_eic takes one ion, and refuses to invent an ms level', () => {
   assert.deepEqual(eic.parameters.required, ['source', 'mz'])
   assert.equal(properties.mz.type, 'number')
   assert.equal(properties.readMsLevel.type, 'integer')
-  // 读取用的级数和转换用的 msLevel（int_set 字符串）不是一回事，措辞必须点明。
-  assert.match(properties.readMsLevel.description, /NOT the conversion parameter/)
+  // 读取用的级数是整数；转换用的 msLevel 是 int_set 字符串。两个名字并存时，类型与措辞
+  // 必须各说各的，否则整数会被转发给 msconvert，或字符串被当成读级。
+  assert.match(properties.readMsLevel.description, /integer/)
+  assert.equal(properties.msLevel.type, 'string')
+  assert.match(properties.msLevel.description, /string int_set/)
   // 默认 10 ppm 在标称质量数据上会框不住任何峰：参数描述里必须说。
   assert.match(properties.ppm.description, /Default 10/)
   assert.match(properties.ppm.description, /tolDa/)
@@ -204,7 +207,8 @@ test('ms_peaks defaults to a read-only overview and keeps readMsLevel apart from
   const properties = peaks.parameters.properties
   assert.deepEqual(properties.action.enum, ['overview', 'export'])
   assert.equal(properties.readMsLevel.type, 'integer')
-  assert.match(properties.readMsLevel.description, /NOT the conversion parameter/)
+  assert.match(properties.readMsLevel.description, /integer/)
+  assert.match(properties.msLevel.description, /string int_set/)
   // 同一个 objects 里必须同时存在两个不同的 `msLevel`：读层的 integer 叫 readMsLevel，
   // 转换层的 int_set 仍叫 msLevel（string）。名字撞了就会把整数转发给 msconvert。
   assert.equal(properties.msLevel.type, 'string')
