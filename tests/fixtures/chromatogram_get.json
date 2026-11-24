@@ -1,5 +1,5 @@
 {
-  "mode": "get",
+  "action": "get",
   "mzmlPath": "C:\\work\\out\\run1_mrm.mzML",
   "index": 1,
   "id": "SRM SIC 87,46",

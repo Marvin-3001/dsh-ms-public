@@ -408,7 +408,7 @@ def find(
         raise MsError(
             "CHROMATOGRAM_NOT_FOUND",
             f"没有 id 为 {wanted!r} 的色谱。这份文件里的前 {len(shown)} 条是："
-            f"{available}{more}。要完整清单请用 mode='list'。",
+            f"{available}{more}。要完整清单请用 action='list'。",
         )
 
     if index is not None:
@@ -423,7 +423,7 @@ def find(
 
     raise MsError(
         "BAD_CHROMATOGRAM_SELECTOR",
-        "mode='get' 需要 chromatogramId（如 'SRM SIC 87,46'）或 chromatogramIndex 二者之一。",
+        "action='get' 需要 chromatogramId（如 'SRM SIC 87,46'）或 chromatogramIndex 二者之一。",
     )
 
 

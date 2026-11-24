@@ -530,7 +530,7 @@ def _spectrum_signature(
 
     body: dict[str, object] = {
         "retentionTimeMin": float(retention_time),
-        "mode": mode,
+        "scanMode": mode,
         "windowMin": window_min,
         "merge": merge,
         "mergeTolerance": merge_tolerance,
@@ -1128,7 +1128,7 @@ class MsService:
         if mode == "list":
             shown = inline_entries(entries, limit)
             result: dict[str, object] = {
-                "mode": "list",
+                "action": "list",
                 "mzmlPath": str(handle.path),
                 "spectrumCount": handle.scan_count,
                 "chromatogramCount": len(entries),
@@ -1147,7 +1147,7 @@ class MsService:
             )
             time_axis, intensity = curve(handle, entry)
             result = {
-                "mode": "get",
+                "action": "get",
                 "mzmlPath": str(handle.path),
                 **entry.to_dict(),
             }
@@ -1469,7 +1469,7 @@ class MsService:
                 "source": "spectrum",
                 "retentionTimeMin": used_rt,
                 "requestedRetentionTimeMin": float(retention_time),  # type: ignore[arg-type]
-                "mode": mode,
+                "scanMode": mode,
                 "peakCount": int(mz_values.size),
                 # 与 ms_spectrum 的摘要**同精度**（它把这些值 round 到 6 位）：
                 # 两个工具报同一个查询时，不该一个说 338.3438064564031、另一个说 338.343806。
@@ -1489,7 +1489,7 @@ class MsService:
             query = {
                 "kind": "spectrum",
                 "retentionTimeMin": float(retention_time),  # type: ignore[arg-type]
-                "mode": mode,
+                "scanMode": mode,
                 "windowMin": window_min,
                 "merge": merge,
                 "mergeTolerance": merge_tolerance,
@@ -1788,7 +1788,7 @@ class MsService:
             result["warnings"] = list(dict.fromkeys(warnings))
             result["mode"] = "overview"
             result["query"] = {
-                "mode": "overview",
+                "action": "overview",
                 "readMsLevel": scan_ms_level,
                 "rtMin": rt_min,
                 "rtMax": rt_max,
@@ -1846,7 +1846,7 @@ class MsService:
         self._attach_file_content(plan_result, handle)
 
         query = {
-            "mode": "export",
+            "action": "export",
             "readMsLevel": plan.scan_ms_level,
             "rtMin": rt_min,
             "rtMax": rt_max,
@@ -2032,7 +2032,7 @@ class MsService:
             )
 
         result: dict[str, object] = {
-            "mode": "export",
+            "action": "export",
             "mzmlPath": str(handle.path),
             "readMsLevel": plan.scan_ms_level,
             "scanLevelSource": plan.scan_level_source,

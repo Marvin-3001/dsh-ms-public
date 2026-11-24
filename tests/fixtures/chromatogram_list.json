@@ -1,5 +1,5 @@
 {
-  "mode": "list",
+  "action": "list",
   "mzmlPath": "C:\\work\\out\\run1_mrm.mzML",
   "spectrumCount": 0,
   "chromatogramCount": 47,

@@ -24,7 +24,7 @@
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报。`readMsLevel` 只读指定级数——省略时不限级，但 `window` 若跨级会拒答（`MSLEVEL_MIXED_WINDOW`） |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC、**逐谱母离子信息**、**扫描条件**（filter string / 注入时间 / 分辨率 / 扫描窗口）与**单点 MS2 的 transition 身份**（`basePeakMz` / `transitionId`），完整表格落盘 CSV |
-| `ms_peaks` | 全部扫描 × 全部峰的**概览**与**选区导出**。默认 `mode=overview` 只读：一遍流式遍历后给一屏时间切片（每段峰数、TIC apex/mean、最强峰及其跨扫描出现次数），附**持久离子列表（只报告、不扣除）**与**逐谱 centroid/profile 判定**，并落一份约 30 KB 的 `peaks_overview_*.json` 快照；概览不写大文件。`mode=export` 按 `rtMin`/`rtMax`、`mzMin`/`mzMax`、`minIntensity`/`minRelativePercent` 或 `targetsMz` 把选中的峰流式写成固定 5 列 CSV（`scanIndex,retentionTimeMin,msLevel,mz,intensity`；行序按扫描、不重排），可选 gzip 与按扫描边界分卷，`coverage.peaksTotal` 在跳过扫描时为 `null`。多级文件省略 `readMsLevel` 时概览只给级数清单、导出拒答；逐谱声明 profile 的文件默认拒答（`allowProfile=true` 放行并标 `rowsAreProfilePoints`） |
+| `ms_peaks` | 全部扫描 × 全部峰的**概览**与**选区导出**。默认 `action=overview` 只读：一遍流式遍历后给一屏时间切片（每段峰数、TIC apex/mean、最强峰及其跨扫描出现次数），附**持久离子列表（只报告、不扣除）**与**逐谱 centroid/profile 判定**，并落一份约 30 KB 的 `peaks_overview_*.json` 快照；概览不写大文件。`action=export` 按 `rtMin`/`rtMax`、`mzMin`/`mzMax`、`minIntensity`/`minRelativePercent` 或 `targetsMz` 把选中的峰流式写成固定 5 列 CSV（`scanIndex,retentionTimeMin,msLevel,mz,intensity`；行序按扫描、不重排），可选 gzip 与按扫描边界分卷，`coverage.peaksTotal` 在跳过扫描时为 `null`。多级文件省略 `readMsLevel` 时概览只给级数清单、导出拒答；逐谱声明 profile 的文件默认拒答（`allowProfile=true` 放行并标 `rowsAreProfilePoints`） |
 | `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`readMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
 | `ms_plot` | 把**已经算好的** TIC 或一张质谱画成图片（`png` 默认，可选 `svg`/`pdf`），落盘 `<图>.plot.json` sidecar。谱图可用 `readMsLevel` 指定级数。数值取自 `ms_tic` / `ms_spectrum` 调的同一批函数，**不重算**；呈现由 `preset`（`default`/`compact`/`publication`）+ 白名单 `style` 决定，未知键**报错**而不是忽略；退化输入（0 点、全零强度）报错，不产空白图。需要装 `matplotlib`，没装时**只有这一个工具不可用** |
 
@@ -84,8 +84,8 @@ MRM/SRM（以及只写成色谱的 SIM）数据里，**每条 transition 就是�
 
 | 你想做的 | 用哪个 |
 |---|---|
-| 看有哪些 transition（Q1 / Q3 / 碰撞能量） | `ms_chromatogram` 的 `mode="list"`（完整目录落 `chromatograms_catalog.csv`） |
-| 取某条 transition 的曲线 | `ms_chromatogram` 的 `mode="get"`（`chromatogramId` 精确匹配，或 `chromatogramIndex`） |
+| 看有哪些 transition（Q1 / Q3 / 碰撞能量） | `ms_chromatogram` 的 `action="list"`（完整目录落 `chromatograms_catalog.csv`） |
+| 取某条 transition 的曲线 | `ms_chromatogram` 的 `action="get"`（`chromatogramId` 精确匹配，或 `chromatogramIndex`） |
 | 取 TIC | `ms_tic`（`sourceKind="chromatogram"`） |
 | 逐张谱、EIC | 这两个在这类文件上会**明确拒答**（`NO_SPECTRA`），消息里指向 `ms_chromatogram` |
 
@@ -275,19 +275,19 @@ python3 -m venv .venv
 ms_probe     source=C:\data\sample.d
 ms_convert   source=C:\data\sample.d
 ms_tic       source=C:\data\sample.d   sourceKind=spectra   topN=5
-ms_spectrum  source=C:\data\sample.d   retentionTimeMin=1.25   mode=apex   mzMin=100   mzMax=1000
+ms_spectrum  source=C:\data\sample.d   retentionTimeMin=1.25   scanMode=apex   mzMin=100   mzMax=1000
 ms_scans     source=C:\data\sample.d   stride=10
 
 # 先看一屏：哪一段、哪些 m/z 值得放大（只读；不写大文件）
 ms_peaks     source=C:\data\sample.d
 # 再按概览给出的切片地址落盘：固定 5 列长表，只写这一段
-ms_peaks     source=C:\data\sample.d   mode=export   rtMin=7   rtMax=12   mzMin=150   mzMax=500   minRelativePercent=1
+ms_peaks     source=C:\data\sample.d   action=export   rtMin=7   rtMax=12   mzMin=150   mzMax=500   minRelativePercent=1
 # 已知目标离子（窄带取并集）或大表按扫描边界分卷
-ms_peaks     source=C:\data\sample.d   mode=export   targetsMz=[100.05,459.0922]   targetsPpm=10   maxRowsPerFile=200000
+ms_peaks     source=C:\data\sample.d   action=export   targetsMz=[100.05,459.0922]   targetsPpm=10   maxRowsPerFile=200000
 
 ms_probe     source=D:\thermo\sample.raw
 ms_convert   source=D:\thermo\sample.raw
-ms_spectrum  source=D:\thermo\sample.raw   retentionTimeMin=6.74   mode=apex   mzMin=100   mzMax=600
+ms_spectrum  source=D:\thermo\sample.raw   retentionTimeMin=6.74   scanMode=apex   mzMin=100   mzMax=600
 
 # 只要 MS2 谱（真的丢掉 MS1，而不是"只对 MS2 做峰检测"）
 ms_convert   source=C:\data\sample.d   keepMsLevels=2
@@ -301,8 +301,8 @@ ms_eic       source=C:\data\sample.d   mz=100.05   ppm=10   readMsLevel=1   labe
 ms_eic       source=C:\data\sample.d   mz=101.07   ppm=10   readMsLevel=1   label=ion_b
 
 # MRM/SRM：transition 在 chromatogramList 里，不在谱图里
-ms_chromatogram   source=C:\data\mrm.mzML   mode=list
-ms_chromatogram   source=C:\data\mrm.mzML   mode=get   chromatogramId=SRM SIC 87,46
+ms_chromatogram   source=C:\data\mrm.mzML   action=list
+ms_chromatogram   source=C:\data\mrm.mzML   action=get   chromatogramId=SRM SIC 87,46
 ```
 
 `mzMin`/`mzMax` 按你数据实际所在的区间给，插件对任何区间都没有预设。
@@ -360,7 +360,7 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
       ├─ chromatograms_catalog.csv                     # 色谱目录（一条色谱一行，列序固定）
       ├─ chromatogram_<id>_<查询签名>.csv               # 一条色谱的曲线（时间×强度两列）
       ├─ chromatogram_<id>_<查询签名>.query.json        # 它的查询快照
-      ├─ spectrum_rt<保留时间>min_<mode>_<查询签名>.csv
+      ├─ spectrum_rt<保留时间>min_<scanMode>_<查询签名>.csv
       ├─ scans_<查询签名>.csv
       ├─ eic_<曲线名>_<查询签名>.csv                  # EIC 曲线（9 列，前 5 列是常量）
       └─ eic_<曲线名>_<查询签名>.query.json            # 它的查询快照
@@ -408,7 +408,7 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   msconvert 截的；**缺的峰不在这份 `.d` 的峰表里**，要恢复得从 profile 用 `cwt` 重质心
   （插件目前没有暴露 `peakSpace`/`snr`，只能走 msconvert 命令行）。其他厂商/文件不套用这个结论：
   工具只检测"众数 = 6000 且占比 ≥90%"这个形状，原因要自己查。
-- **`ms_peaks` 的概览与导出是两次调用**：概览只回摘要；要数据必须再给 `mode=export` 与选区。
+- **`ms_peaks` 的概览与导出是两次调用**：概览只回摘要；要数据必须再给 `action=export` 与选区。
   多级文件省略 `readMsLevel` 时概览只回级数清单（要先指定一级才有切片），导出直接拒答——
   与 `ms_eic` 的规则一致，不猜级数。
 - **`ms_peaks` 的 CSV 是 5 列、无峰面积、无基线、未归一化、未扣空白**：它只回答"有哪些峰"，

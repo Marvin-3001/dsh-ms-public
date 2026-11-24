@@ -1,5 +1,5 @@
 {
-  "mode": "overview",
+  "action": "overview",
   "mzmlPath": "C:\\work\\out\\sample.mzML",
   "scanCount": 1374,
   "levels": [

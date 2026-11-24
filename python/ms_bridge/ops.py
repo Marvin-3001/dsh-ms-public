@@ -169,7 +169,7 @@ def op_chromatogram(args: dict[str, Any]) -> dict[str, Any]:
     return _SERVICE.chromatograms(
         _require(args, "source", str),
         output_dir=_optional(args, "outputDir", str),
-        mode=_optional(args, "mode", str) or "list",
+        mode=_optional(args, "action", str) or "list",
         chromatogram_id=_optional(args, "chromatogramId", str),
         chromatogram_index=_optional(args, "chromatogramIndex", int),
         limit=int(_optional(args, "limit", int) or DEFAULT_CHROMATOGRAM_LIMIT),
@@ -186,7 +186,7 @@ def op_spectrum(args: dict[str, Any]) -> dict[str, Any]:
         _require(args, "source", str),
         retention_time=float(_require(args, "retentionTimeMin", (int, float))),
         output_dir=_optional(args, "outputDir", str),
-        mode=_optional(args, "mode", str) or "nearest",
+        mode=_optional(args, "scanMode", str) or "nearest",
         window_min=float(_optional(args, "windowMin", (int, float)) or 0.05),
         merge=_optional(args, "merge", str) or "sum",
         merge_tolerance=float(_optional(args, "mergeTolerance", (int, float)) or 0.01),
@@ -245,7 +245,7 @@ def op_peaks(args: dict[str, Any]) -> dict[str, Any]:
     max_slices = _optional(args, "maxSlices", int)
     return _SERVICE.peaks(
         _require(args, "source", str),
-        mode=_optional(args, "mode", str) or "overview",
+        mode=_optional(args, "action", str) or "overview",
         output_dir=_optional(args, "outputDir", str),
         scan_ms_level=_optional(args, "readMsLevel", int),
         rt_min=_optional(args, "rtMin", (int, float)),
@@ -298,7 +298,7 @@ def op_plot(args: dict[str, Any]) -> dict[str, Any]:
         log_y=bool(args.get("logY", False)),
         marks=_optional_list(args, "markRetentionTimeMin"),
         retention_time=_optional(args, "retentionTimeMin", (int, float)),
-        mode=_optional(args, "mode", str) or "nearest",
+        mode=_optional(args, "scanMode", str) or "nearest",
         window_min=float(_optional(args, "windowMin", (int, float)) or 0.05),
         merge=_optional(args, "merge", str) or "sum",
         merge_tolerance=float(

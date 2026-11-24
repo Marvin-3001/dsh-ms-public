@@ -122,7 +122,7 @@ test('ms_plot takes a kind, a closed format enum and a whitelist-only style obje
   assert.match(properties.style.description, /whitelist only/)
   assert.match(properties.style.description, /unknown key is rejected/)
   // 数据选择的参数名沿用数据工具，避免"同一个概念两套词"。
-  for (const shared of ['mzMin', 'mzMax', 'minIntensity', 'mode', 'windowMin', 'merge', 'normalize']) {
+  for (const shared of ['mzMin', 'mzMax', 'minIntensity', 'scanMode', 'windowMin', 'merge', 'normalize']) {
     assert.ok(shared in properties, `ms_plot should accept ${shared}`)
   }
   // 标注类参数是数组，元素为数字。
@@ -172,7 +172,7 @@ test('constrained parameters carry enums so the model cannot invent values', () 
   const { tools } = registerPlugin()
   const byName = new Map(tools.map((tool) => [tool.name, tool]))
   const properties = (toolName) => byName.get(toolName).parameters.properties
-  assert.deepEqual(properties('ms_spectrum').mode.enum, ['nearest', 'apex', 'window'])
+  assert.deepEqual(properties('ms_spectrum').scanMode.enum, ['nearest', 'apex', 'window'])
   assert.deepEqual(properties('ms_convert').peakPicking.enum, ['vendor', 'cwt', 'true', 'none'])
   assert.deepEqual(
     properties('ms_convert').thresholdOrientation.enum,
@@ -202,7 +202,7 @@ test('ms_peaks defaults to a read-only overview and keeps readMsLevel apart from
   const { tools } = registerPlugin()
   const peaks = tools.find((tool) => tool.name === 'ms_peaks')
   const properties = peaks.parameters.properties
-  assert.deepEqual(properties.mode.enum, ['overview', 'export'])
+  assert.deepEqual(properties.action.enum, ['overview', 'export'])
   assert.equal(properties.readMsLevel.type, 'integer')
   assert.match(properties.readMsLevel.description, /NOT the conversion parameter/)
   // 同一个 objects 里必须同时存在两个不同的 `msLevel`：读层的 integer 叫 readMsLevel，
@@ -212,8 +212,8 @@ test('ms_peaks defaults to a read-only overview and keeps readMsLevel apart from
   assert.equal(properties.targetsMz.items.type, 'number')
   assert.equal(properties.allowProfile.type, 'boolean')
   assert.equal(properties.maxRowsPerFile.type, 'integer')
-  // 默认操作在 worker 里（overview），schema 不把 mode 设成 required。
-  assert.ok(!peaks.parameters.required.includes('mode'))
+  // 默认操作在 worker 里（overview），schema 不把 action 设成 required。
+  assert.ok(!peaks.parameters.required.includes('action'))
   assert.match(peaks.description, /never subtracted/)
 })
 
@@ -816,7 +816,7 @@ test('render reports the conversion on a vendor-raw overview', () => {
 test('render explains a multi-level overview and asks for readMsLevel', () => {  const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_peaks')
   const value = {
-    mode: 'overview',
+    action: 'overview',
     scanCount: 2,
     readMsLevel: null,
     scanLevelSource: 'ambiguous',
@@ -841,23 +841,45 @@ test('ms_peaks forwards readMsLevel as a read filter, never as the conversion ms
   const bridge = recordingBridge()
   const tool = buildTools(bridge, undefined).find((entry) => entry.name === 'ms_peaks')
   await tool.execute(
-    { source: 'C:/data/sample.mzML', mode: 'export', readMsLevel: 2, targetsMz: [100.05] },
+    { source: 'C:/data/sample.mzML', action: 'export', readMsLevel: 2, targetsMz: [100.05] },
     inSession(WORKSPACE),
   )
   const args = bridge.calls[0].args
   assert.equal(args.readMsLevel, 2)
   assert.equal('msLevel' in args, false)
   assert.deepEqual(args.targetsMz, [100.05])
-  assert.equal(args.mode, 'export')
+  assert.equal(args.action, 'export')
   // 会话内默认落到 <workspace>/output/dsh-ms。
   assert.equal(args.outputDir, join(WORKSPACE, 'output', 'dsh-ms'))
 })
 
-test('ms_peaks omits mode when the caller did not choose one', async () => {
+test('ms_peaks omits action when the caller did not choose one', async () => {
   const bridge = recordingBridge()
   const tool = buildTools(bridge, undefined).find((entry) => entry.name === 'ms_peaks')
   await tool.execute({ source: 'C:/data/sample.mzML' }, inSession(WORKSPACE))
-  assert.equal('mode' in bridge.calls[0].args, false)
+  assert.equal('action' in bridge.calls[0].args, false)
+})
+
+test('a call still naming the pre-rename mode argument is rejected, not defaulted', async () => {
+  // 参数根开放：旧键会被静默丢弃，然后走默认值（spectrum→nearest、peaks→overview）。
+  // 那会让"我要 apex / 我要 export"变成一次看起来成功的错误结果。
+  const bridge = recordingBridge()
+  const build = (name) => buildTools(bridge, undefined).find((entry) => entry.name === name)
+  await assert.rejects(
+    () => build('ms_spectrum').execute(
+      { source: 'C:/data/sample.mzML', retentionTimeMin: 1.0, mode: 'apex' },
+      inSession(WORKSPACE),
+    ),
+    /mode was renamed to scanMode/,
+  )
+  await assert.rejects(
+    () => build('ms_peaks').execute(
+      { source: 'C:/data/sample.mzML', mode: 'export' },
+      inSession(WORKSPACE),
+    ),
+    /mode was renamed to action/,
+  )
+  assert.equal(bridge.calls.length, 0, 'a stale argument must not reach the worker')
 })
 
 test('every renderer stays within the context budget on real payloads', () => {

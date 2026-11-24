@@ -1073,7 +1073,7 @@ def select_scan(
     if mode not in SCAN_MODES:
         raise MsError(
             "BAD_SCAN_MODE",
-            f"mode 只能是 {SCAN_MODES} 之一，收到 {mode!r}。",
+            f"scanMode 只能是 {SCAN_MODES} 之一，收到 {mode!r}。",
         )
     if not np.isfinite(target_rt):
         raise MsError("BAD_RETENTION_TIME", "target_rt 必须是有限数值。")
@@ -1228,7 +1228,7 @@ def spectrum_at(
         "requestedRetentionTimeMin": float(target_rt),
         "usedRetentionTimeMin": used_rt,
         "deltaRetentionTimeMin": float(used_rt - target_rt),
-        "mode": mode,
+        "scanMode": mode,
         "scansUsed": len(indices),
         "scanIndex": indices[0],
         "msLevels": sorted(set(levels)),

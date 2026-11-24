@@ -98,11 +98,11 @@ class OpChromatogramTests(unittest.TestCase):
             def chromatograms(self, source, **kwargs):
                 captured["source"] = source
                 captured.update(kwargs)
-                return {"mode": "stub"}
+                return {"action": "stub"}
 
         with patch.object(ops, "_SERVICE", StubService()):
             result = ops.op_chromatogram(args)
-        self.assertEqual(result["mode"], "stub")
+        self.assertEqual(result["action"], "stub")
         return captured
 
     def test_the_list_defaults_are_stable(self) -> None:
@@ -120,7 +120,7 @@ class OpChromatogramTests(unittest.TestCase):
         captured = self._capture(
             {
                 "source": "x.mzML",
-                "mode": "get",
+                "action": "get",
                 "chromatogramId": "SRM SIC 87,46",
                 "chromatogramIndex": 3,
                 "topN": 9,
@@ -153,11 +153,11 @@ class OpPeaksTests(unittest.TestCase):
             def peaks(self, source, **kwargs):
                 captured["source"] = source
                 captured.update(kwargs)
-                return {"mode": "stub"}
+                return {"action": "stub"}
 
         with patch.object(ops, "_SERVICE", StubService()):
             result = ops.op_peaks(args)
-        self.assertEqual(result["mode"], "stub")
+        self.assertEqual(result["action"], "stub")
         return captured
 
     def test_the_overview_defaults_are_stable(self) -> None:
@@ -178,7 +178,7 @@ class OpPeaksTests(unittest.TestCase):
         captured = self._capture(
             {
                 "source": "x.mzML",
-                "mode": "export",
+                "action": "export",
                 "readMsLevel": 2,
                 "rtMin": 7,
                 "rtMax": 12,

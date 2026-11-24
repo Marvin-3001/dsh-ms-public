@@ -1,5 +1,5 @@
 {
-  "mode": "export",
+  "action": "export",
   "mzmlPath": "C:\\work\\out\\sample.mzML",
   "readMsLevel": 1,
   "scanLevelSource": "auto",

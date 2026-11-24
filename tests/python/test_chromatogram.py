@@ -243,7 +243,7 @@ class FindAndCurveTests(_MzmlTestCase):
 
         self.assertEqual(caught.exception.code, "CHROMATOGRAM_NOT_FOUND")
         self.assertIn("SRM SIC 87,46", caught.exception.message)
-        self.assertIn("mode='list'", caught.exception.message)
+        self.assertIn("action='list'", caught.exception.message)
 
     def test_no_selector_is_an_argument_error(self) -> None:
         with self.assertRaises(MsError) as caught:
@@ -412,7 +412,7 @@ class ServiceTests(_MzmlTestCase):
     def test_list_writes_the_complete_table_and_bounds_the_inline_part(self) -> None:
         result = self.service.chromatograms(self.path, output_dir=self.output, limit=2)
 
-        self.assertEqual(result["mode"], "list")
+        self.assertEqual(result["action"], "list")
         self.assertEqual(result["chromatogramCount"], 4)
         self.assertEqual(result["spectrumCount"], 0)
         self.assertEqual(len(result["entries"]), 2)

@@ -2,7 +2,7 @@
   "requestedRetentionTimeMin": 0.1134,
   "usedRetentionTimeMin": 0.11335,
   "deltaRetentionTimeMin": -4.999999999999449e-05,
-  "mode": "apex",
+  "scanMode": "apex",
   "scansUsed": 1,
   "scanIndex": 4,
   "msLevels": [
