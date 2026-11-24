@@ -8,7 +8,7 @@
   **975 ppm**（≈0.039 Da）之外。所以空曲线必须给出原因，见下面的诊断。
 * **只看一个 ms level**：MS1 里的 m/z 是母离子、MS2 里同一个 m/z 是碎片，把两者加进同一条曲线
   没有物理含义，却每一级都不报错。文件里多于一种级数而调用方没指定时**拒答**，不猜；
-  也没有"全部级数"这一档（``scanMsLevel = 0`` 直接报错）。
+  也没有"全部级数"这一档（``readMsLevel = 0`` 直接报错）。
 * **0 有两种含义**：``scanPeakCount == 0`` 是"这张谱没有数据点（未测）"，
   ``windowPeakCount == 0 且 scanPeakCount > 0`` 是"测了，窗口内没有峰"。两者都写进 CSV 的独立列，
   不靠猜。
@@ -150,8 +150,8 @@ def rt_axis_digest_recipe() -> str:
     """把摘要算法写成一句可照做的说明，随 sidecar 落盘。"""
 
     return (
-        'sha1(scanMsLevel + "|" + stride + "|" + join(";", 每行 retentionTimeMin 按 "%.6f"))[:8]；'
-        "scanMsLevel 与 stride 见本 sidecar，retentionTimeMin 取 CSV 第一行数据起的第 6 列。"
+        'sha1(readMsLevel + "|" + stride + "|" + join(";", 每行 retentionTimeMin 按 "%.6f"))[:8]；'
+        "readMsLevel 与 stride 见本 sidecar，retentionTimeMin 取 CSV 第一行数据起的第 6 列。"
     )
 
 
@@ -472,7 +472,7 @@ def extract_eic(
         "toleranceSource": window["toleranceSource"],
         "windowLow": _round6(window["windowLow"]),
         "windowHigh": _round6(window["windowHigh"]),
-        "scanMsLevel": int(level),
+        "readMsLevel": int(level),
         "scanLevelSource": level_source,
         "combine": combine,
         "rtMin": rt_min,

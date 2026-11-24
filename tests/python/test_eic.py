@@ -402,9 +402,9 @@ class ExtractEicTests(unittest.TestCase):
         with patch_spectra(SPECTRA):
             result = extract_eic(handle, mz=100.0, tol_da=0.01)
 
-        # 脚本手里的只有 CSV：6 位小数的 RT 列 + sidecar 里的 scanMsLevel/stride。
+        # 脚本手里的只有 CSV：6 位小数的 RT 列 + sidecar 里的 readMsLevel/stride。
         recomputed = rt_axis_digest(
-            result["query"]["scanMsLevel"],
+            result["query"]["readMsLevel"],
             result["query"]["stride"],
             [f"{float(rt):.6f}" for rt in result["retentionTimes"].tolist()],
         )

@@ -344,7 +344,7 @@ def select_scan_level(handle: MzmlHandle, requested: int | None) -> tuple[int, s
         if wanted < 1:
             raise MsError(
                 "BAD_MS_LEVEL",
-                f"scanMsLevel 必须是 ≥ 1 的整数（1 = MS1，2 = MS2），收到 {wanted}。"
+                f"readMsLevel 必须是 ≥ 1 的整数（1 = MS1，2 = MS2），收到 {wanted}。"
                 "本插件没有『全部级数』这一档——需要每一级时请分别调用一次。",
             )
         if wanted not in levels:
@@ -360,7 +360,7 @@ def select_scan_level(handle: MzmlHandle, requested: int | None) -> tuple[int, s
 
     raise MsError(
         "MSLEVEL_AMBIGUOUS",
-        f"文件里有多个 ms level（{describe_scan_levels(handle)}），必须用 scanMsLevel 指定一级。"
+        f"文件里有多个 ms level（{describe_scan_levels(handle)}），必须用 readMsLevel 指定一级。"
         "把 MS1 与 MS2 的强度加进同一条曲线没有物理含义：MS1 里的 m/z 是母离子，"
         "MS2 里同一个 m/z 是碎片。",
     )

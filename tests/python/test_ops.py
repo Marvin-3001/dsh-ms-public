@@ -179,7 +179,7 @@ class OpPeaksTests(unittest.TestCase):
             {
                 "source": "x.mzML",
                 "mode": "export",
-                "scanMsLevel": 2,
+                "readMsLevel": 2,
                 "rtMin": 7,
                 "rtMax": 12,
                 "targetsMz": [100.5, 200.5],

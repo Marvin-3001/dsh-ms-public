@@ -53,7 +53,7 @@ class PeaksTests(unittest.TestCase):
         )
 
         self.assertEqual(result["scanCount"], 3)
-        self.assertEqual(result["scanMsLevel"], 1)
+        self.assertEqual(result["readMsLevel"], 1)
         self.assertEqual(result["scanLevelSource"], "auto")
         self.assertEqual(result["centroid"]["state"], "centroid")
         self.assertEqual(result["sliceCount"], 3)
@@ -83,7 +83,7 @@ class PeaksTests(unittest.TestCase):
         )
         result = self.service.peaks(path, mode="overview", output_dir=self.out)
 
-        self.assertIsNone(result["scanMsLevel"])
+        self.assertIsNone(result["readMsLevel"])
         self.assertEqual(result["scanLevelSource"], "ambiguous")
         self.assertIsNone(result["slices"])
         self.assertEqual(result["slicesOmitted"], "MULTIPLE_MS_LEVELS")

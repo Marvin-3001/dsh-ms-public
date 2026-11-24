@@ -35,7 +35,7 @@
     "toleranceSource": "default-ppm",
     "windowLow": 100.04899,
     "windowHigh": 100.05101,
-    "scanMsLevel": 1,
+    "readMsLevel": 1,
     "scanLevelSource": "auto",
     "combine": "sum",
     "rtMin": null,
@@ -43,7 +43,7 @@
     "stride": 1,
     "topN": 5
   },
-  "rtAxisDigestRecipe": "sha1(scanMsLevel + \"|\" + stride + \"|\" + join(\";\", retentionTimeMin as %.6f))[:8]",
+  "rtAxisDigestRecipe": "sha1(readMsLevel + \"|\" + stride + \"|\" + join(\";\", retentionTimeMin as %.6f))[:8]",
   "mzmlPath": "C:\\work\\out\\run1_sample.mzML",
   "csvPath": "C:\\work\\out\\run1_sample\\eic_mz100.05_1a2b3c4d.csv",
   "csvQueryPath": "C:\\work\\out\\run1_sample\\eic_mz100.05_1a2b3c4d.query.json"

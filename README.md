@@ -24,8 +24,8 @@
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
 | `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC、**逐谱母离子信息**、**扫描条件**（filter string / 注入时间 / 分辨率 / 扫描窗口）与**单点 MS2 的 transition 身份**（`basePeakMz` / `transitionId`），完整表格落盘 CSV |
-| `ms_peaks` | 全部扫描 × 全部峰的**概览**与**选区导出**。默认 `mode=overview` 只读：一遍流式遍历后给一屏时间切片（每段峰数、TIC apex/mean、最强峰及其跨扫描出现次数），附**持久离子列表（只报告、不扣除）**与**逐谱 centroid/profile 判定**，并落一份约 30 KB 的 `peaks_overview_*.json` 快照；概览不写大文件。`mode=export` 按 `rtMin`/`rtMax`、`mzMin`/`mzMax`、`minIntensity`/`minRelativePercent` 或 `targetsMz` 把选中的峰流式写成固定 5 列 CSV（`scanIndex,retentionTimeMin,msLevel,mz,intensity`；行序按扫描、不重排），可选 gzip 与按扫描边界分卷，`coverage.peaksTotal` 在跳过扫描时为 `null`。多级文件省略 `scanMsLevel` 时概览只给级数清单、导出拒答；逐谱声明 profile 的文件默认拒答（`allowProfile=true` 放行并标 `rowsAreProfilePoints`） |
-| `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`scanMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
+| `ms_peaks` | 全部扫描 × 全部峰的**概览**与**选区导出**。默认 `mode=overview` 只读：一遍流式遍历后给一屏时间切片（每段峰数、TIC apex/mean、最强峰及其跨扫描出现次数），附**持久离子列表（只报告、不扣除）**与**逐谱 centroid/profile 判定**，并落一份约 30 KB 的 `peaks_overview_*.json` 快照；概览不写大文件。`mode=export` 按 `rtMin`/`rtMax`、`mzMin`/`mzMax`、`minIntensity`/`minRelativePercent` 或 `targetsMz` 把选中的峰流式写成固定 5 列 CSV（`scanIndex,retentionTimeMin,msLevel,mz,intensity`；行序按扫描、不重排），可选 gzip 与按扫描边界分卷，`coverage.peaksTotal` 在跳过扫描时为 `null`。多级文件省略 `readMsLevel` 时概览只给级数清单、导出拒答；逐谱声明 profile 的文件默认拒答（`allowProfile=true` 放行并标 `rowsAreProfilePoints`） |
+| `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`readMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
 | `ms_plot` | 把**已经算好的** TIC 或一张质谱画成图片（`png` 默认，可选 `svg`/`pdf`），落盘 `<图>.plot.json` sidecar。数值取自 `ms_tic` / `ms_spectrum` 调的同一批函数，**不重算**；呈现由 `preset`（`default`/`compact`/`publication`）+ 白名单 `style` 决定，未知键**报错**而不是忽略；退化输入（0 点、全零强度）报错，不产空白图。需要装 `matplotlib`，没装时**只有这一个工具不可用** |
 
 `ms_peaks` 的切片峰数、TIC 与 top 峰都按**同一组过滤后的峰**计算（top 的强度是
@@ -293,12 +293,12 @@ ms_spectrum  source=D:\thermo\sample.raw   retentionTimeMin=6.74   mode=apex   m
 ms_convert   source=C:\data\sample.d   keepMsLevels=2
 
 # 一个离子的 EIC：高分辨数据用 ppm，标称质量数据用 tolDa
-ms_eic       source=C:\data\sample.d   mz=100.05   ppm=10      scanMsLevel=1   label=ion_a
-ms_eic       source=D:\thermo\sample.raw   mz=144.9825   tolDa=0.01   scanMsLevel=2
+ms_eic       source=C:\data\sample.d   mz=100.05   ppm=10      readMsLevel=1   label=ion_a
+ms_eic       source=D:\thermo\sample.raw   mz=144.9825   tolDa=0.01   readMsLevel=2
 
 # 比较多个离子：每个离子调用一次，过滤参数保持一致，rtAxisDigest 相同即可逐点比较
-ms_eic       source=C:\data\sample.d   mz=100.05   ppm=10   scanMsLevel=1   label=ion_a
-ms_eic       source=C:\data\sample.d   mz=101.07   ppm=10   scanMsLevel=1   label=ion_b
+ms_eic       source=C:\data\sample.d   mz=100.05   ppm=10   readMsLevel=1   label=ion_a
+ms_eic       source=C:\data\sample.d   mz=101.07   ppm=10   readMsLevel=1   label=ion_b
 
 # MRM/SRM：transition 在 chromatogramList 里，不在谱图里
 ms_chromatogram   source=C:\data\mrm.mzML   mode=list
@@ -311,13 +311,13 @@ ms_chromatogram   source=C:\data\mrm.mzML   mode=get   chromatogramId=SRM SIC 87
 `sourceKind=chromatogram` 取的是仪器自带的 TIC，那是一条已经算好的曲线，没有按 m/z 窗口
 重新求和这回事。要按 m/z 窗口统计就用 `sourceKind=spectra`。
 
-**`ms_eic` 一次只算一个离子。** 多离子 = 多次调用；只要 `scanMsLevel`/`rtMin`/`rtMax`/`stride`
+**`ms_eic` 一次只算一个离子。** 多离子 = 多次调用；只要 `readMsLevel`/`rtMin`/`rtMax`/`stride`
 一致，返回的 `rtAxisDigest` 就相同、各 CSV 的 `retentionTimeMin` 逐点相同，可以直接叠图或逐点
 比值；摘要不同就**别**做逐点运算（脚本应先比对摘要，而不是插值对齐——插值会造出没测过的点）。
 
 - `ppm` 的默认值 10 **不适用于标称质量 / 单位分辨数据**（例如 GC-EI）：那里的峰间距远大于
   10 ppm 对应的窗口宽度，结果是框不住任何峰。这类数据请给 `tolDa`（例如 0.3–0.5）。
-- 文件里有多于一种 ms level 时**必须**用 `scanMsLevel` 指定一级，否则拒答（`MSLEVEL_AMBIGUOUS`，
+- 文件里有多于一种 ms level 时**必须**用 `readMsLevel` 指定一级，否则拒答（`MSLEVEL_AMBIGUOUS`，
   消息里列出各级的谱数与 RT 范围）。**没有"全部级数"这一档**：把 MS1 与 MS2 加进同一条曲线
   没有物理含义（MS1 里的 m/z 是母离子，MS2 里同一个 m/z 是碎片）。
 - CSV 固定 9 列，其中 `windowPeakCount` 与 `scanPeakCount` 是**两个不同的零**：
@@ -409,7 +409,7 @@ CLI 的 `--help` 是参数的完整清单。`--no-csv` 可以不落盘（只回�
   （插件目前没有暴露 `peakSpace`/`snr`，只能走 msconvert 命令行）。其他厂商/文件不套用这个结论：
   工具只检测"众数 = 6000 且占比 ≥90%"这个形状，原因要自己查。
 - **`ms_peaks` 的概览与导出是两次调用**：概览只回摘要；要数据必须再给 `mode=export` 与选区。
-  多级文件省略 `scanMsLevel` 时概览只回级数清单（要先指定一级才有切片），导出直接拒答——
+  多级文件省略 `readMsLevel` 时概览只回级数清单（要先指定一级才有切片），导出直接拒答——
   与 `ms_eic` 的规则一致，不猜级数。
 - **`ms_peaks` 的 CSV 是 5 列、无峰面积、无基线、未归一化、未扣空白**：它只回答"有哪些峰"，
   不是定量结果；行序按 `scanIndex` 升序、扫描内保持文件原始顺序。

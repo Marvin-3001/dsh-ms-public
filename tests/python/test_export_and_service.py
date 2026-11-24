@@ -1280,7 +1280,7 @@ class EicServiceTests(unittest.TestCase):
             # 拿 CSV 的第一列就能复算轴摘要——这是"两条曲线能不能逐点比较"的可独立核对的判据。
             self.assertEqual(
                 rt_axis_digest(
-                    sidecar["query"]["scanMsLevel"],
+                    sidecar["query"]["readMsLevel"],
                     sidecar["query"]["stride"],
                     [row[5] for row in rows],
                 ),

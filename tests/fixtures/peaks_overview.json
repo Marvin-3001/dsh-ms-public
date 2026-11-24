@@ -6,7 +6,7 @@
     { "level": 1, "scans": 1374, "rtRangeMin": [0.0401, 22.9952] }
   ],
   "scanLevelVerified": true,
-  "scanMsLevel": 1,
+  "readMsLevel": 1,
   "scanLevelSource": "auto",
   "centroid": {
     "state": "centroid",

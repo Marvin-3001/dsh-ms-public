@@ -175,9 +175,9 @@ test('ms_eic takes one ion, and refuses to invent an ms level', () => {
   const properties = eic.parameters.properties
   assert.deepEqual(eic.parameters.required, ['source', 'mz'])
   assert.equal(properties.mz.type, 'number')
-  assert.equal(properties.scanMsLevel.type, 'integer')
+  assert.equal(properties.readMsLevel.type, 'integer')
   // 读取用的级数和转换用的 msLevel（int_set 字符串）不是一回事，措辞必须点明。
-  assert.match(properties.scanMsLevel.description, /NOT the conversion parameter/)
+  assert.match(properties.readMsLevel.description, /NOT the conversion parameter/)
   // 默认 10 ppm 在标称质量数据上会框不住任何峰：参数描述里必须说。
   assert.match(properties.ppm.description, /Default 10/)
   assert.match(properties.ppm.description, /tolDa/)
@@ -185,14 +185,14 @@ test('ms_eic takes one ion, and refuses to invent an ms level', () => {
   assert.ok(!('retentionTimeMin' in properties))
 })
 
-test('ms_peaks defaults to a read-only overview and keeps scanMsLevel apart from msLevel', () => {
+test('ms_peaks defaults to a read-only overview and keeps readMsLevel apart from msLevel', () => {
   const { tools } = registerPlugin()
   const peaks = tools.find((tool) => tool.name === 'ms_peaks')
   const properties = peaks.parameters.properties
   assert.deepEqual(properties.mode.enum, ['overview', 'export'])
-  assert.equal(properties.scanMsLevel.type, 'integer')
-  assert.match(properties.scanMsLevel.description, /NOT the conversion parameter/)
-  // 同一个 objects 里必须同时存在两个不同的 `msLevel`：读层的 integer 叫 scanMsLevel，
+  assert.equal(properties.readMsLevel.type, 'integer')
+  assert.match(properties.readMsLevel.description, /NOT the conversion parameter/)
+  // 同一个 objects 里必须同时存在两个不同的 `msLevel`：读层的 integer 叫 readMsLevel，
   // 转换层的 int_set 仍叫 msLevel（string）。名字撞了就会把整数转发给 msconvert。
   assert.equal(properties.msLevel.type, 'string')
   assert.equal(properties.targetsMz.type, 'array')
@@ -235,6 +235,24 @@ test('the schema distinguishes peak-picking levels from keeping levels', () => {
   assert.match(properties.msLevel.description, /does NOT decide which spectra are written/)
   assert.match(properties.msLevel.description, /use keepMsLevels/)
   assert.match(properties.keepMsLevels.description, /really removes spectra/)
+})
+
+test('a call still naming the pre-rename scanMsLevel is rejected rather than ignored', async () => {
+  // 参数根是开放对象，未声明的键能穿过 `defineTool` 的校验；改名后旧键若被静默丢弃，
+  // 多级文件会落到"自动选级"或另一条拒绝路径上——先在这里把旧键变成明确错误。
+  const { tools } = registerPlugin()
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  const stale = [
+    ['ms_eic', { source: 'sample.mzML', mz: 100.05, scanMsLevel: 1 }],
+    ['ms_peaks', { source: 'sample.mzML', scanMsLevel: 1 }],
+  ]
+  for (const [name, args] of stale) {
+    await assert.rejects(
+      () => byName.get(name).execute(args, {}),
+      /scanMsLevel was renamed to readMsLevel/,
+      `${name} must reject the pre-rename argument`,
+    )
+  }
 })
 
 test('render summarizes an EIC and points at the CSV and the sidecar', () => {
@@ -746,7 +764,7 @@ test('render counts the parts when an export was split', () => {
 })
 
 test('render counts the analyzed level, not the whole file, when a level was chosen', () => {
-  // 现场：`.d` 有 56 张谱、其中 MS1 只有 11 张；传 scanMsLevel=1 后标题写成
+  // 现场：`.d` 有 56 张谱、其中 MS1 只有 11 张；传 readMsLevel=1 后标题写成
   // "56 scans (MS1)"，把总谱数说成了这一级的谱数。标题必须用 scansInWindow。
   const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_peaks')
@@ -754,7 +772,7 @@ test('render counts the analyzed level, not the whole file, when a level was cho
     ...fixture('peaks_overview'),
     scanCount: 56,
     scansInWindow: 11,
-    scanMsLevel: 1,
+    readMsLevel: 1,
     scanLevelSource: 'explicit',
     levels: [
       { level: 1, scans: 11, rtRangeMin: [0.0455, 0.8966] },
@@ -782,12 +800,12 @@ test('render reports the conversion on a vendor-raw overview', () => {
   assert.match(text, /conversion: converted \(1\.2 s\), 56 scans verified/)
 })
 
-test('render explains a multi-level overview and asks for scanMsLevel', () => {  const { tools } = registerPlugin()
+test('render explains a multi-level overview and asks for readMsLevel', () => {  const { tools } = registerPlugin()
   const tool = tools.find((entry) => entry.name === 'ms_peaks')
   const value = {
     mode: 'overview',
     scanCount: 2,
-    scanMsLevel: null,
+    readMsLevel: null,
     scanLevelSource: 'ambiguous',
     levels: [
       { level: 1, scans: 1, rtRangeMin: [0.1, 0.1] },
@@ -795,26 +813,26 @@ test('render explains a multi-level overview and asks for scanMsLevel', () => { 
     ],
     slices: null,
     slicesOmitted: 'MULTIPLE_MS_LEVELS',
-    hint: '先用 scanMsLevel 指定一级',
+    hint: '先用 readMsLevel 指定一级',
     warnings: [],
   }
   const text = tool.output.render({ source: 'x.mzML' }, value)[0].text
 
-  assert.match(text.split('\n')[0], /multiple ms levels: choose scanMsLevel/)
+  assert.match(text.split('\n')[0], /multiple ms levels: choose readMsLevel/)
   assert.match(text, /MS1 1 scans/)
   assert.match(text, /slices omitted: MULTIPLE_MS_LEVELS/)
   assert.match(text, /hint:/)
 })
 
-test('ms_peaks forwards scanMsLevel as a read filter, never as the conversion msLevel', async () => {
+test('ms_peaks forwards readMsLevel as a read filter, never as the conversion msLevel', async () => {
   const bridge = recordingBridge()
   const tool = buildTools(bridge, undefined).find((entry) => entry.name === 'ms_peaks')
   await tool.execute(
-    { source: 'C:/data/sample.mzML', mode: 'export', scanMsLevel: 2, targetsMz: [100.05] },
+    { source: 'C:/data/sample.mzML', mode: 'export', readMsLevel: 2, targetsMz: [100.05] },
     inSession(WORKSPACE),
   )
   const args = bridge.calls[0].args
-  assert.equal(args.scanMsLevel, 2)
+  assert.equal(args.readMsLevel, 2)
   assert.equal('msLevel' in args, false)
   assert.deepEqual(args.targetsMz, [100.05])
   assert.equal(args.mode, 'export')

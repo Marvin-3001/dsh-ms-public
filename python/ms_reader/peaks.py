@@ -538,7 +538,7 @@ def overview(
         "scanCount": handle.scan_count,
         "levels": levels,
         "scanLevelVerified": handle.unreadable_level_scans == 0,
-        "scanMsLevel": level,
+        "readMsLevel": level,
         "scanLevelSource": source,
         "warnings": list(handle.warnings),
     }
@@ -546,7 +546,7 @@ def overview(
         base["slices"] = None
         base["slicesOmitted"] = "MULTIPLE_MS_LEVELS"
         base["hint"] = (
-            "文件里有多个 ms level；先用 scanMsLevel 指定一级，"
+            "文件里有多个 ms level；先用 readMsLevel 指定一级，"
             "再取切片。没有『全部级数』这一档：把 MS1 与 MS2 的峰混在一张表里没有物理含义。"
         )
         return base

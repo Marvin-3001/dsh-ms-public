@@ -1703,7 +1703,7 @@ class MsService:
                 f"mode 只能是 'overview' 或 'export'，收到 {mode!r}。",
             )
         if isinstance(scan_ms_level, bool):
-            raise MsError("BAD_MS_LEVEL", "scanMsLevel 必须是整数（1 = MS1，2 = MS2）。")
+            raise MsError("BAD_MS_LEVEL", "readMsLevel 必须是整数（1 = MS1，2 = MS2）。")
         if scan_ms_level is not None:
             scan_ms_level = int(scan_ms_level)
         if rt_min is not None and rt_max is not None and float(rt_min) > float(rt_max):
@@ -1766,7 +1766,7 @@ class MsService:
             result["mode"] = "overview"
             result["query"] = {
                 "mode": "overview",
-                "scanMsLevel": scan_ms_level,
+                "readMsLevel": scan_ms_level,
                 "rtMin": rt_min,
                 "rtMax": rt_max,
                 "mzMin": mz_min,
@@ -1824,7 +1824,7 @@ class MsService:
 
         query = {
             "mode": "export",
-            "scanMsLevel": plan.scan_ms_level,
+            "readMsLevel": plan.scan_ms_level,
             "rtMin": rt_min,
             "rtMax": rt_max,
             "mzMin": mz_min,
@@ -2011,7 +2011,7 @@ class MsService:
         result: dict[str, object] = {
             "mode": "export",
             "mzmlPath": str(handle.path),
-            "scanMsLevel": plan.scan_ms_level,
+            "readMsLevel": plan.scan_ms_level,
             "scanLevelSource": plan.scan_level_source,
             "centroid": plan.centroid,
             "scansTotal": plan.scans_total,
@@ -2151,7 +2151,7 @@ class MsService:
                     "ppm": query["ppm"],
                     "tolDa": query["tolDa"],
                     "label": query["label"],
-                    "scanMsLevel": query["scanMsLevel"],
+                    "readMsLevel": query["readMsLevel"],
                     "combine": query["combine"],
                     "rtMin": query["rtMin"],
                     "rtMax": query["rtMax"],
@@ -2166,7 +2166,7 @@ class MsService:
                 (
                     query["label"],
                     query["mz"],
-                    query["scanMsLevel"],
+                    query["readMsLevel"],
                     query["windowLow"],
                     query["windowHigh"],
                     float(retention_time),

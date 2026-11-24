@@ -1,7 +1,7 @@
 {
   "mode": "export",
   "mzmlPath": "C:\\work\\out\\sample.mzML",
-  "scanMsLevel": 1,
+  "readMsLevel": 1,
   "scanLevelSource": "auto",
   "centroid": {
     "state": "centroid",
