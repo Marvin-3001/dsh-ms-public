@@ -519,22 +519,29 @@ def _spectrum_signature(
     mz_max: float | None,
     min_intensity: float | None,
     normalize: bool,
+    read_ms_level: int | None = None,
 ) -> str:
-    """质谱的**数据**签名（与 :func:`_tic_signature` 同一理由）。"""
+    """质谱的**数据**签名（与 :func:`_tic_signature` 同一理由）。
 
-    return _query_digest(
-        {
-            "retentionTimeMin": float(retention_time),
-            "mode": mode,
-            "windowMin": window_min,
-            "merge": merge,
-            "mergeTolerance": merge_tolerance,
-            "mzMin": mz_min,
-            "mzMax": mz_max,
-            "minIntensity": min_intensity,
-            "normalize": normalize,
-        }
-    )
+    ``readMsLevel`` **只在显式给出时**参与签名：同一 RT 上的 MS1 与 MS2 会选中不同扫描，
+    不分开会互相覆盖同一个 CSV；而省略级别时必须保持原签名逐字节不变，否则既有调用的
+    文件名会全部改名（上一次参数改名就撞过这一点）。
+    """
+
+    body: dict[str, object] = {
+        "retentionTimeMin": float(retention_time),
+        "mode": mode,
+        "windowMin": window_min,
+        "merge": merge,
+        "mergeTolerance": merge_tolerance,
+        "mzMin": mz_min,
+        "mzMax": mz_max,
+        "minIntensity": min_intensity,
+        "normalize": normalize,
+    }
+    if read_ms_level is not None:
+        body["readMsLevel"] = int(read_ms_level)
+    return _query_digest(body)
 
 
 def _write_query_sidecar(csv_path: Path, payload: dict[str, object]) -> str:
@@ -1206,6 +1213,7 @@ class MsService:
         top_n: int = DEFAULT_TOP_N,
         write_csv: bool = True,
         max_inline_peaks: int = MAX_INLINE_PEAKS,
+        read_ms_level: int | None = None,
         **options: object,
     ) -> dict[str, object]:
         """读取指定保留时间的质谱图。"""
@@ -1223,6 +1231,7 @@ class MsService:
             min_intensity=min_intensity,
             normalize=normalize,
             top_n=top_n,
+            level=read_ms_level,
         )
         summary = spectrum_summary(raw, top_n=top_n)
         summary["mzmlPath"] = str(handle.path)
@@ -1258,6 +1267,7 @@ class MsService:
                 mz_max,
                 min_intensity,
                 normalize,
+                read_ms_level,
             )
             label = safe_name(f"rt{float(retention_time):.4f}min_{mode}")
             target = (
@@ -1309,6 +1319,7 @@ class MsService:
         normalize: bool = False,
         label_peaks: list[float] | None = None,
         write_csv: bool = True,
+        read_ms_level: int | None = None,
         **options: object,
     ) -> dict[str, object]:
         """把**已经算好的**曲线/峰表画成图，并把"这张图依据什么"落成 sidecar。
@@ -1349,6 +1360,12 @@ class MsService:
             raise MsError(
                 "PLOT_MISSING_RETENTION_TIME",
                 "kind='spectrum' 时必须给 retentionTimeMin（画哪一张谱由它决定）。",
+            )
+        # 读级只对谱图有意义；对 TIC 静默忽略会让调用方以为它生效了。
+        if kind != "spectrum" and read_ms_level is not None:
+            raise MsError(
+                "PLOT_LEVEL_NEEDS_SPECTRUM",
+                f"readMsLevel 只对 kind='spectrum' 有意义，收到 kind={kind!r}。",
             )
 
         handle, conversion = self._handle(source, output_dir, **options)
@@ -1441,6 +1458,7 @@ class MsService:
                 min_intensity=min_intensity,
                 normalize=normalize,
                 top_n=DEFAULT_TOP_N,
+                level=read_ms_level,
             )
             mz_values = raw["mz"]
             intensities = raw["intensity"]
@@ -1465,6 +1483,8 @@ class MsService:
                 ),
                 "totalIntensity": float(intensities.sum()) if intensities.size else 0.0,
                 "normalized": bool(raw["normalized"]),
+                # sidecar 要能自证"这张图读的是哪一级"；省略级别时不写，保持旧快照形状。
+                **({"readMsLevel": read_ms_level} if read_ms_level is not None else {}),
             }
             query = {
                 "kind": "spectrum",
@@ -1477,6 +1497,9 @@ class MsService:
                 "mzMax": mz_max,
                 "minIntensity": min_intensity,
                 "normalize": normalize,
+                # 产物名由这份 query 的摘要决定：同 RT 的 MS1 与 MS2 若都不带级别就会
+                # 互相覆盖（图与 CSV 都会）。只在显式给级别时参与，省略时保持旧名字。
+                **({"readMsLevel": read_ms_level} if read_ms_level is not None else {}),
             }
             presentation = {
                 "renderer": RENDERER_VERSION,
@@ -1526,7 +1549,7 @@ class MsService:
                     directory
                     / (
                         f"spectrum_{csv_label}_"
-                        f"{_spectrum_signature(float(retention_time), mode, window_min, merge, merge_tolerance, mz_min, mz_max, min_intensity, normalize)}"
+                        f"{_spectrum_signature(float(retention_time), mode, window_min, merge, merge_tolerance, mz_min, mz_max, min_intensity, normalize, read_ms_level)}"
                         ".csv"
                     ),
                     mz_values,

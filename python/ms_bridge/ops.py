@@ -197,6 +197,7 @@ def op_spectrum(args: dict[str, Any]) -> dict[str, Any]:
         top_n=int(_optional(args, "topN", int) or 20),
         write_csv=bool(args.get("writeCsv", True)),
         max_inline_peaks=int(_optional(args, "maxInlinePeaks", int) or MAX_INLINE_PEAKS),
+        read_ms_level=_optional(args, "readMsLevel", int),
         **_convert_options(args),
     )
 
@@ -307,6 +308,7 @@ def op_plot(args: dict[str, Any]) -> dict[str, Any]:
         normalize=bool(args.get("normalize", False)),
         label_peaks=_optional_list(args, "labelPeaks"),
         write_csv=bool(args.get("writeCsv", True)),
+        read_ms_level=_optional(args, "readMsLevel", int),
         **_convert_options(args),
     )
 

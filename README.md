@@ -22,11 +22,11 @@
 | `ms_convert` | 需要本机装有 msconvert。调用它把厂商原始数据转成带索引的 mzML，并用**厂商侧**的谱图数核对结果；同时数出产物里**谱与色谱图各多少**（`verification.product`）：0/0 报错，只有色谱图的产物按"0 谱 + N 色谱图"如实回报。已有 mzML 仅在**转换选项逐项一致**时复用，不一致会重转并在 `warnings` 里说明。对安捷伦 `.d` 还会在 mzML 旁边落一份 **`<stem>.method.json`**（内容就是 `ms_probe` 的 `method` 块）并在结果里给 `methodJsonPath`——mzML 不携带 LC 方法，只归档 mzML 会把梯度/柱温丢掉 |
 | `ms_tic` | 提取 TIC 曲线并落盘 CSV，返回点数、RT 范围、apex 与最强点 |
 | `ms_chromatogram` | 读 mzML 的 `chromatogramList`：`list` 列出每条色谱的 `type` / `Q1` / `Q3` / 碰撞能量 / 点数 / RT 范围 / apex，`get` 取其中一条的完整曲线落盘 CSV + sidecar。**MRM/SRM 与 SIM 的 transition 只在这里**——那种数据的"谱"只有一个点，`ms_spectrum` / `ms_eic` 读不出东西 |
-| `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报 |
+| `ms_spectrum` | 读取指定保留时间的质谱：`nearest` / `apex` / `window` 三种选点方式，完整峰表落盘 CSV；文件记了母离子就一并回报。`readMsLevel` 只读指定级数——省略时不限级，但 `window` 若跨级会拒答（`MSLEVEL_MIXED_WINDOW`） |
 | `ms_scans` | 枚举每个保留时间点的 ms level、峰数、逐谱 TIC、**逐谱母离子信息**、**扫描条件**（filter string / 注入时间 / 分辨率 / 扫描窗口）与**单点 MS2 的 transition 身份**（`basePeakMz` / `transitionId`），完整表格落盘 CSV |
 | `ms_peaks` | 全部扫描 × 全部峰的**概览**与**选区导出**。默认 `mode=overview` 只读：一遍流式遍历后给一屏时间切片（每段峰数、TIC apex/mean、最强峰及其跨扫描出现次数），附**持久离子列表（只报告、不扣除）**与**逐谱 centroid/profile 判定**，并落一份约 30 KB 的 `peaks_overview_*.json` 快照；概览不写大文件。`mode=export` 按 `rtMin`/`rtMax`、`mzMin`/`mzMax`、`minIntensity`/`minRelativePercent` 或 `targetsMz` 把选中的峰流式写成固定 5 列 CSV（`scanIndex,retentionTimeMin,msLevel,mz,intensity`；行序按扫描、不重排），可选 gzip 与按扫描边界分卷，`coverage.peaksTotal` 在跳过扫描时为 `null`。多级文件省略 `readMsLevel` 时概览只给级数清单、导出拒答；逐谱声明 profile 的文件默认拒答（`allowProfile=true` 放行并标 `rowsAreProfilePoints`） |
 | `ms_eic` | 提取**一个**离子的 EIC：一个 m/z 窗口沿保留时间的曲线，落盘 9 列自描述 CSV + 查询 sidecar。容差用 `ppm`（默认 10）或 `tolDa`；`readMsLevel` 指定只看哪一级的谱；空曲线会带上"窗前最近峰有多远"的诊断 |
-| `ms_plot` | 把**已经算好的** TIC 或一张质谱画成图片（`png` 默认，可选 `svg`/`pdf`），落盘 `<图>.plot.json` sidecar。数值取自 `ms_tic` / `ms_spectrum` 调的同一批函数，**不重算**；呈现由 `preset`（`default`/`compact`/`publication`）+ 白名单 `style` 决定，未知键**报错**而不是忽略；退化输入（0 点、全零强度）报错，不产空白图。需要装 `matplotlib`，没装时**只有这一个工具不可用** |
+| `ms_plot` | 把**已经算好的** TIC 或一张质谱画成图片（`png` 默认，可选 `svg`/`pdf`），落盘 `<图>.plot.json` sidecar。谱图可用 `readMsLevel` 指定级数。数值取自 `ms_tic` / `ms_spectrum` 调的同一批函数，**不重算**；呈现由 `preset`（`default`/`compact`/`publication`）+ 白名单 `style` 决定，未知键**报错**而不是忽略；退化输入（0 点、全零强度）报错，不产空白图。需要装 `matplotlib`，没装时**只有这一个工具不可用** |
 
 `ms_peaks` 的切片峰数、TIC 与 top 峰都按**同一组过滤后的峰**计算（top 的强度是
 **切片内该 m/z 簇的强度和**，不是单谱峰高）；`peaks.read` 是过滤前的解码总数，

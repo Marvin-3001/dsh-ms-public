@@ -273,6 +273,45 @@ class ServicePlotTests(unittest.TestCase):
         self.assertEqual(result["data"]["peakCount"], 2)
         self.assertTrue(Path(str(result["path"])).is_file())
 
+    def test_read_level_separates_the_two_products(self) -> None:
+        """同一 RT 上的 MS1 与 MS2 必须落到不同的图与 CSV。
+
+        验收时抓到的缺陷：图的产物名由 query 摘要决定，而那份 query 没带级别，
+        于是先画 MS2、再画 MS1 会**覆盖同一张图与同一份 CSV**。
+        """
+
+        from _fixtures import make_mzml
+
+        mixed = make_mzml(
+            self.dir / "mixed.mzML",
+            spectra=[
+                {"rt": 1.0, "peaks": [(100.0, 5000.0)], "ms_level": 1},
+                {"rt": 1.0, "peaks": [(100.0, 7000.0), (150.0, 2000.0)], "ms_level": 2},
+            ],
+        )
+        ms1 = self.service.plot(
+            str(mixed), kind="spectrum", retention_time=1.0, output_dir=self.dir,
+            read_ms_level=1,
+        )
+        ms2 = self.service.plot(
+            str(mixed), kind="spectrum", retention_time=1.0, output_dir=self.dir,
+            read_ms_level=2,
+        )
+
+        self.assertNotEqual(ms1["path"], ms2["path"])
+        self.assertNotEqual(ms1["csvPath"], ms2["csvPath"])
+        self.assertEqual(ms1["data"]["readMsLevel"], 1)
+        self.assertEqual(ms2["data"]["readMsLevel"], 2)
+        self.assertEqual(ms1["data"]["peakCount"], 1)
+        self.assertEqual(ms2["data"]["peakCount"], 2)
+
+    def test_read_level_is_refused_for_a_tic(self) -> None:
+        with self.assertRaises(MsError) as ctx:
+            self.service.plot(
+                str(self.mzml), kind="tic", output_dir=self.dir, read_ms_level=2
+            )
+        self.assertEqual(ctx.exception.code, "PLOT_LEVEL_NEEDS_SPECTRUM")
+
     def test_spectrum_numbers_match_the_data_tool(self) -> None:
         """两个工具报同一个查询时，数字**逐字相等**（不是"差不多"）。
 

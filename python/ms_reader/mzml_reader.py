@@ -1029,12 +1029,33 @@ def prepare_spectrum(
     return selected_mz, selected_intensity, normalized
 
 
+def _nearest_index_in(
+    handle: MzmlHandle,
+    target: float,
+    allowed: np.ndarray | None,
+) -> int:
+    """在 ``allowed`` 掩码选中的扫描点里找离目标最近的一张。
+
+    ``allowed is None`` 时退化为全文件最近；掩码由 :func:`select_scan_level` 校验过，
+    因此这里不会出现"该级一张都没有"的情况。
+    """
+
+    if allowed is None:
+        return nearest_index(handle.retention_times, target)
+    subset = np.flatnonzero(allowed)
+    if subset.size == 0:
+        raise MsError("NO_SPECTRA", "选中的 ms level 在索引里没有扫描点。")
+    picked = nearest_index(handle.retention_times[subset], target)
+    return int(subset[picked])
+
+
 def select_scan(
     handle: MzmlHandle,
     target_rt: float,
     *,
     mode: str = "nearest",
     window_min: float = 0.05,
+    level: int | None = None,
 ) -> tuple[list[int], list[str]]:
     """按模式挑出要读取的扫描点索引。
 
@@ -1043,7 +1064,10 @@ def select_scan(
     :param mode: ``nearest`` 最近一张；``apex`` 窗口内 TIC 最高的一张；
         ``window`` 窗口内全部。
     :param window_min: 搜索/合并半窗宽（分钟）。
+    :param level: 只在指定的 ms level 里选；``None`` 表示不限级。
     :returns: ``(索引列表, 告警)``。
+    :raises MsError: ``MSLEVEL_MIXED_WINDOW``——``window`` 模式下窗口内跨级且没有给
+        ``level``。把 MS1 与 MS2 的峰合进一张谱，得到的是一张从未被采集过的谱。
     """
 
     if mode not in SCAN_MODES:
@@ -1057,6 +1081,13 @@ def select_scan(
     # ValueError（实测），到 worker 里就变成没有信息量的 INTERNAL。
     require_spectra(handle)
 
+    allowed: np.ndarray | None = None
+    if level is not None:
+        # 复用 eic/peaks 那套校验：<1 报 BAD_MS_LEVEL，不存在报 MS_LEVEL_NOT_PRESENT
+        # 并附上各级谱数——拒绝消息比"没找到谱"更有用。
+        resolved, _ = select_scan_level(handle, level)
+        allowed = handle.ms_levels == resolved
+
     warnings: list[str] = []
     rt_min = float(handle.retention_times.min())
     rt_max = float(handle.retention_times.max())
@@ -1067,18 +1098,32 @@ def select_scan(
         )
 
     if mode == "nearest":
-        return [nearest_index(handle.retention_times, target_rt)], warnings
+        return [_nearest_index_in(handle, target_rt, allowed)], warnings
 
     candidates = window_indices(handle.retention_times, target_rt, window_min)
+    if allowed is not None:
+        candidates = candidates[allowed[candidates]]
     if candidates.size == 0:
-        nearest = nearest_index(handle.retention_times, target_rt)
         warnings.append(
             f"在 {target_rt:g} ± {window_min:g} min 内没有任何扫描点，"
             "已退化为最近的一张谱。"
         )
-        return [nearest], warnings
+        return [_nearest_index_in(handle, target_rt, allowed)], warnings
 
     if mode == "window":
+        if allowed is None:
+            used = sorted({int(value) for value in handle.ms_levels[candidates].tolist()})
+            if len(used) > 1:
+                counts = "；".join(
+                    f"MS{value}: {int(np.count_nonzero(handle.ms_levels[candidates] == value))} 张"
+                    for value in used
+                )
+                raise MsError(
+                    "MSLEVEL_MIXED_WINDOW",
+                    f"{target_rt:g} ± {window_min:g} min 窗口内跨了多个 ms level（{counts}）。"
+                    "把 MS1 与 MS2 的峰合并成一张谱没有物理含义，请用 readMsLevel 指定一级，"
+                    "或收窄 windowMin 只覆盖一级。",
+                )
         return candidates.tolist(), warnings
 
     # apex：窗口内逐张读，取总强度最大者。
@@ -1106,9 +1151,12 @@ def spectrum_at(
     min_intensity: float | None = None,
     normalize: bool = False,
     top_n: int = 20,
+    level: int | None = None,
 ) -> dict[str, object]:
     """取出指定保留时间对应的质谱图，并给出摘要。
 
+    :param level: 只读这一级的谱；``None`` 表示不限级（``window`` 跨级时会拒答，
+        见 :func:`select_scan`）。
     :returns: 可直接 JSON 序列化的摘要；完整峰表由调用方落盘。
         键 ``mz``/``intensity`` 保存 numpy 数组，供落盘使用，
         因此这个返回值本身不适合直接 JSON 化——用
@@ -1119,7 +1167,7 @@ def spectrum_at(
         raise MsError("BAD_TOP_N", "top_n 至少为 1。")
 
     indices, warnings = select_scan(
-        handle, target_rt, mode=mode, window_min=window_min
+        handle, target_rt, mode=mode, window_min=window_min, level=level
     )
 
     mz_blocks: list[np.ndarray] = []
@@ -1127,13 +1175,20 @@ def spectrum_at(
     levels: list[int] = []
     precursors: list[dict[str, object] | None] = []
     for index in indices:
-        mz_values, intensity_values, level, precursor, _ = read_spectrum_by_index(
+        mz_values, intensity_values, scan_level, precursor, _ = read_spectrum_by_index(
             handle, index
         )
         mz_blocks.append(mz_values)
         intensity_blocks.append(intensity_values)
-        levels.append(level)
+        levels.append(scan_level)
         precursors.append(precursor)
+
+    if level is not None and sorted(set(levels)) != [level]:
+        raise MsError(
+            "MSLEVEL_MISMATCH",
+            f"按 MS{level} 选出的扫描点里出现了级别 {sorted(set(levels))}——"
+            "过滤没有生效，拒绝返回一张混合谱。",
+        )
 
     if mode == "window" and len(indices) > 1:
         mz_values, intensity_values = merge_spectra(
@@ -1177,6 +1232,8 @@ def spectrum_at(
         "scansUsed": len(indices),
         "scanIndex": indices[0],
         "msLevels": sorted(set(levels)),
+        # 只在显式给了级别时回显，避免既有调用的返回形状变化。
+        **({"readMsLevel": level} if level is not None else {}),
         "rawPeakCount": raw_peak_count,
         "rawMzMin": raw_mz_min,
         "rawMzMax": raw_mz_max,

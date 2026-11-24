@@ -155,6 +155,19 @@ test('ms_plot render names the file, the size and the apex', () => {
   assert.match(text, /tic_00000000\.png/)
 })
 
+test('ms_spectrum and ms_plot take a read level so a mixed file can be pinned', () => {
+  // 三个取谱入口都要能指定级数：eic/peaks 早就有，spectrum/plot 于本次补上。
+  const { tools } = registerPlugin()
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  for (const name of ['ms_spectrum', 'ms_plot']) {
+    const properties = byName.get(name).parameters.properties
+    assert.equal(properties.readMsLevel.type, 'integer', `${name} needs an integer readMsLevel`)
+    assert.match(properties.readMsLevel.description, /MS1/)
+  }
+  // 转换层的 msLevel 仍是 string int_set：两个名字并存，不能互相顶掉。
+  assert.equal(byName.get('ms_spectrum').parameters.properties.msLevel.type, 'string')
+})
+
 test('constrained parameters carry enums so the model cannot invent values', () => {
   const { tools } = registerPlugin()
   const byName = new Map(tools.map((tool) => [tool.name, tool]))
