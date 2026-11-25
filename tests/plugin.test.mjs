@@ -56,6 +56,10 @@ function registerPlugin() {
     tools: { register: (definition) => tools.push(definition) },
     subprocess: { spawn: (spec) => { spawns.push(spec); throw new Error('not spawned in this test') } },
     effect: (factory) => { factory() },
+    inject: (_deps, callback) => callback({
+      effect: (factory) => factory(),
+      skills: { register: () => () => {} },
+    }),
   }
   apply(ctx, {})
   return { tools, spawns, diagnostics }

@@ -16,6 +16,7 @@
   "main": "lib/index.js",
   "files": [
     "lib",
+    "skills",
     "cordis.patch.yml",
     "python",
     "!python/**/__pycache__",
@@ -32,7 +33,7 @@
   "scripts": {
     "test": "npm run test:python && npm run test:node",
     "test:python": ".venv\\Scripts\\python.exe -m unittest discover -s tests/python -p \"test_*.py\"",
-    "test:node": "node tests/plugin.test.mjs"
+    "test:node": "node tests/plugin.test.mjs && node tests/skill.test.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
