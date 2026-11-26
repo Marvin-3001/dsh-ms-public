@@ -1,6 +1,6 @@
 ---
 name: ms-analysis
-description: Analyze mass-spectrometry data with this plugin's tools under an explicit execution tier — T1 plugin-only (no code), T2 scripts in this plugin's own Python venv, T3 a missing package installed only after the user approves. Load before ms_probe / ms_convert / ms_tic / ms_peaks / ms_spectrum / ms_scans / ms_eic / ms_plot, or when asked for peak detection, statistics, clustering or custom figures.
+description: Analyze mass-spectrometry data with this plugin's tools under an explicit execution tier — T1 plugin-only (no code), T2 scripts in this plugin's own Python venv, T3 a missing package installed only after the user approves. Load before ms_probe / ms_convert / ms_tic / ms_chromatogram / ms_peaks / ms_spectrum / ms_scans / ms_eic / ms_plot, or when asked for peak detection, statistics, clustering or custom figures.
 ---
 
 <!-- tier-preamble:begin -->
@@ -21,14 +21,17 @@ description: Analyze mass-spectrometry data with this plugin's tools under an ex
 ## 本插件：转换与读取
 
 本 skill 只约束本插件的九个工具；用户或项目另有约定时，以它们的为准。
+本插件不做公式、判定、谱库；出现那些工具时，先加载它们各自的 skill，再调用。
 
-**T1 能做**：`ms_probe` 看元数据 → `ms_convert` 转 mzML → `ms_tic` / `ms_spectrum` / `ms_scans` / `ms_peaks` / `ms_eic` / `ms_plot` 取数与作图。
+**T1 能做**：`ms_probe` 看元数据 → `ms_convert` 转 mzML → `ms_tic` / `ms_chromatogram` / `ms_spectrum` / `ms_scans` / `ms_peaks` / `ms_eic` / `ms_plot` 取数与作图。
 整份峰表用 `ms_peaks action=export`，**省略 `rtMin` / `rtMax` / `mzMin` / `mzMax` 就是整份文件**（固定 5 列）；一条曲线用 `ms_eic`，不要用 `ms_spectrum` 循环拼。
+MRM/SRM/SIM 走 chromatogramList（`ms_chromatogram`），不走 `ms_spectrum`。
 
 **T1 做不到**：峰检测与积分、跨针聚类/对齐、RSD 与比值、多面板图 → 升 T2。
 
 **T2 环境**：解释器 = 本插件自带 venv（`<插件目录>/.venv/Scripts/python.exe`）。
-找插件目录：`cordis_inspect_query(host, Config, listConfigs, {"name": "dsh-ms"})` → 取目录里那条 `id` → 再查 `{entry: id}` → `packageDir`。
+找插件目录：`cordis_inspect_query(host, Config, listConfigs, {"name": "dsh-ms"})` → 取 `entries[].id` → **仍用 `listConfigs`**，传 `{"entry": "<id>"}` → `packageDir`。
+第一次只返回 `id/status`，不带 `packageDir`；`status: absent` 也要查第二次；**Config provider 没有 `getConfig`**。拿不到就停下来问用户，别用 checkout 路径代替。
 可用库：numpy、matplotlib、pymzml。要 import 读取层：`PYTHONPATH=<packageDir>/python`，`from ms_reader import ...`。
 **解析 mzML 用 `ms_reader`，不要自己 base64+zlib**；需要 pandas / scipy 就是 T3。
 
