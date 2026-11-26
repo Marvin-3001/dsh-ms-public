@@ -28,6 +28,7 @@ description: Analyze mass-spectrometry data with this plugin's tools under an ex
 MRM/SRM/SIM 走 chromatogramList（`ms_chromatogram`），不走 `ms_spectrum`。
 
 **T1 做不到**：峰检测与积分、跨针聚类/对齐、RSD 与比值、多面板图 → 升 T2。
+**T1 边界**：T1 只描述单份文件；跨文件的相同/不同、共有/独有、比值都留给 T2。T1 回答只复述工具直接返回的原始数字；任何百分比/倍数都要落到 T2 脚本。报告第一段写"T1 取数 → T2 分析"，不要只写终态。
 
 **T2 环境**：解释器 = 本插件自带 venv（`<插件目录>/.venv/Scripts/python.exe`）。
 找插件目录：`cordis_inspect_query(host, Config, listConfigs, {"name": "dsh-ms"})` → 取 `entries[].id` → **仍用 `listConfigs`**，传 `{"entry": "<id>"}` → `packageDir`。
